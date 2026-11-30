@@ -7325,21 +7325,27 @@ def imagen_row_extract_pdf():
         return jsonify({"error": "Please upload a PDF"}), 400
     current = imagen_row_form.values_from_form(request.form)
     try:
-        text = imagen_row_form.extract_text_from_pdf_bytes(pdf.read())
+        text, extracted = imagen_row_form.extract_fields_from_pdf_bytes(pdf.read())
     except Exception as exc:
         return jsonify({"error": f"Could not read PDF: {exc}"}), 400
-    if not str(text or "").strip():
+    if not str(text or "").strip() and not extracted:
         return jsonify({"error": "No text found in PDF. Fill the form manually."}), 400
-    extracted = imagen_row_form.extract_fields_from_text(text)
+    plan_notes = extracted.pop("_plan_notes", [])
     filled, updates = imagen_row_form.fill_missing_fields(current, extracted)
-    updated_labels = [
-        label for key, label in imagen_row_form.FORM_FIELDS if key in updates
-    ]
-    return jsonify({"values": filled, "updated": updated_labels})
+    return jsonify(
+        {
+            "values": filled,
+            "updated": imagen_row_form.updated_field_labels(updates),
+            "plan_notes": plan_notes,
+        }
+    )
 
 
 def _imagen_row_pdf_response(as_attachment):
-    values = imagen_row_form.values_from_form(request.form)
+    values = imagen_row_form.apply_plan_notes_from_form(
+        imagen_row_form.values_from_form(request.form),
+        request.form,
+    )
     missing = imagen_row_form.missing_required_fields(values)
     if missing:
         return (
