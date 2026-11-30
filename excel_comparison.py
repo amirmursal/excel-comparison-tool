@@ -354,6 +354,7 @@ AIRPAY_ELIGIBLE_OUTPUT_COLUMNS = [
 # Eligible final: Location values → "Location Not to Work".
 # Match case-insensitively only; do not alter commas, spaces, or dots.
 AIRPAY_NOT_TO_WORK_LOCATIONS = {
+    "aesthetica contemporary dentistry",
     "alaniz dental group",
     "bayshore dental",
     "bruce mitchell family dentistry",
@@ -369,6 +370,7 @@ AIRPAY_NOT_TO_WORK_LOCATIONS = {
     "nathan j wong",
     "nathan j wong dds inc.",
     "otteson family and cosmetic dentistry",
+    "sandcrest dental health",
     "smile crafters",
     "smiles on clark",
     "stickney dental",
