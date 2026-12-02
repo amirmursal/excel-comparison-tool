@@ -7326,6 +7326,13 @@ def imagen_row_extract_pdf():
     if not filename.endswith(".pdf"):
         return jsonify({"error": "Please upload a PDF"}), 400
     current = imagen_row_form.values_from_form(request.form)
+    name_error = imagen_row_form.upload_pdf_name_error(
+        pdf.filename,
+        current.get("patient_name"),
+        current.get("pms_payer"),
+    )
+    if name_error:
+        return jsonify({"error": name_error}), 400
     try:
         text, extracted = imagen_row_form.extract_fields_from_pdf_bytes(pdf.read())
     except Exception as exc:

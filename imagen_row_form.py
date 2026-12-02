@@ -16,6 +16,9 @@ FORM_FIELDS = (
     ("subscriber_dob", "Subscriber DOB"),
     ("pms_subscriber_id", "(PMS) Subscriber ID"),
     ("pms_payer", "(PMS) Payer"),
+    ("appointment_date", "Appointment Date"),
+    ("provider_name", "Provider Name"),
+    ("location", "Location"),
 )
 
 # Optional fields (form + PDF only; not allocation URL contract).
@@ -35,15 +38,15 @@ BENEFIT_DETAIL_FORM_FIELDS = (
     ("individual_deductible", "Individual Deductible"),
     ("family_deductible", "Family Deductible"),
     ("annual_max_remaining", "Annual Max Remaining"),
-    ("individual_deductible_met", "Individual Deductible Met"),
-    ("family_deductible_met", "Family Deductible Met"),
+    ("individual_deductible_met", "Individual Deductible Remaining"),
+    ("family_deductible_met", "Family Deductible Remaining"),
     (
         "deductible_applies_to",
         "Deductible Applies to: Prev/Basic/Major/Ortho",
     ),
     (
         "preventative_subject_to_annual_max",
-        "Preventative/Diagnostic Subject to Annual Max? Yes/No",
+        "Does Max Apply to Preventative",
     ),
 )
 COVERAGE_DETAIL_FORM_FIELDS = (
@@ -61,6 +64,7 @@ PDF_ONLY_FIELDS = (
     ("periodic_exams", "Periodic Exams (D0120)"),
     ("periodic_exams_limitations", "Periodic Exams (D0120) Limitations"),
     ("limited_exams", "Limited Exams (D0140):"),
+    ("limited_exams_limitations", "Limited Exams (D0140) Limitations"),
     ("fmx_pano_frequency", "FMX/Pano Frequency (D0210/D0330)"),
     ("fmx_pano_frequency_limitations", "FMX/Pano Frequency (D0210/D0330) Limitations"),
     ("pas_d0220", "D0220: PAs"),
@@ -69,6 +73,7 @@ PDF_ONLY_FIELDS = (
     ("bitewings_d0274_limitations", "Bitewings (D0274) Limitations"),
     ("prophy_coverage", "Prophy (D1120 or D1110)"),
     ("fluoride_d1206", "Fluoride (D1206)"),
+    ("fluoride_d1206_limitations", "Fluoride (D1206) Limitations"),
     ("sealants_d1351", "Sealants (D1351)"),
     ("sealants_limitations", "Sealants (D1351) Limitations"),
     ("prophy_limitations", "Prophy (D1120 or D1110) Limitations"),
@@ -115,8 +120,8 @@ PDF_ONLY_FIELDS = (
     ("ortho_lifetime_max", "Ortho Lifetime Max"),
     ("ortho_deductible", "Ortho Deductible"),
 )
-# Known verification rows. Any other category from an uploaded PDF still
-# gets its own note field; these only choose where that note is written.
+# Output-PDF rows that can take a typed note. A category is ignored unless it
+# is in this map, so "Other - See plan notes" does not create an extra field.
 _PLAN_NOTE_TARGETS = {
     "diagnostic: limited exam": (
         "limited_exams_limitations",
@@ -176,6 +181,8 @@ _PLAN_NOTE_TARGETS = {
         "D7953 Bone Graft Percentage",
     ),
 }
+# These output rows never get a typed plan-note field.
+_PLAN_NOTE_NO_TEXT_FIELD = {"orthodontics"}
 FREQUENCY_DETAIL_FORM_FIELDS = (
     ("age_limit_fluoride", "Age Limit on Fluoride?"),
     ("age_limit_sealants", "Age Limit on Sealants"),
@@ -183,7 +190,7 @@ FREQUENCY_DETAIL_FORM_FIELDS = (
     ("perm_molars_only", "Perm Molars only?"),
     (
         "downgrades_posterior_composites",
-        "Downgrades on Posterior Composites? Yes/No",
+        "Fillings Downgrade(D2391)",
     ),
     ("crowns_downgrade", "Crowns Downgrade:"),
     ("paid_at_prep_or_seat", "Paid at Prep or Seat Date?"),
@@ -205,6 +212,8 @@ DETAIL_FORM_FIELDS = (
     ("verified_by", "Verified By"),
     ("date_verified", "Date Verified"),
 )
+# History is typed on the form. PDF notes and labels must not fill these.
+HISTORY_MANUAL_FIELD_KEYS = tuple(key for key, _label in DETAIL_FORM_FIELDS)
 
 OPTIONAL_FIELD_SECTIONS = (
     ("Personal Information", PERSONAL_DETAIL_FORM_FIELDS),
@@ -250,11 +259,48 @@ _FIELD_PATTERNS = {
         r"(?:pms\s*)?payer\s*[:\-]\s*(.+)",
         r"insurance(?:\s*carrier|\s*name)?\s*[:\-]\s*(.+)",
     ],
+    "appointment_date": [
+        r"appointment\s*date\s*[:\-]\s*([0-9]{1,2}[/\-][0-9]{1,2}[/\-][0-9]{2,4})",
+    ],
+    "provider_name": [
+        r"provider\s*name\s*[:\-]\s*(.+)",
+    ],
+    "location": [
+        r"location\s*[:\-]\s*(.+)",
+    ],
 }
 
 
 def has_form_query(args):
     return any(str(args.get(key) or "").strip() for key in FORM_FIELD_KEYS)
+
+
+def _pdf_name_part(value):
+    return re.sub(r"\s+", " ", str(value or "").strip()).casefold()
+
+
+def upload_pdf_name_error(filename, patient_name, pms_payer):
+    """Error when the upload name is not '<Patient Name> - <(PMS) Payer>.pdf'."""
+    patient = _pdf_name_part(patient_name)
+    payer = _pdf_name_part(pms_payer)
+    if not patient or not payer:
+        return (
+            "Open the patient link before uploading a PDF. "
+            "Patient Name and (PMS) Payer are required to check the file."
+        )
+    expected = f"{str(patient_name).strip()} - {str(pms_payer).strip()}.pdf"
+    base = os.path.basename(str(filename or "").strip())
+    if base.lower().endswith(".pdf"):
+        base = base[:-4]
+    stem = _pdf_name_part(base)
+    # Spaces on either side of the separating hyphen are optional.
+    pattern = rf"^{re.escape(patient)}\s*-\s*{re.escape(payer)}$"
+    if re.fullmatch(pattern, stem):
+        return ""
+    return (
+        "This PDF does not match the patient on this link. "
+        f"Upload {expected}."
+    )
 
 
 def values_from_query(args):
@@ -301,7 +347,7 @@ def _to_date_input_value(text):
     return f"{year}-{month}-{day}"
 
 
-DATE_FIELD_KEYS = ("effective_date_of_plan", "date_verified")
+DATE_FIELD_KEYS = ("appointment_date", "effective_date_of_plan", "date_verified")
 
 
 def _form_text(form, key):
@@ -341,12 +387,23 @@ _PDF_LABEL_ALIASES = {
         "Missing Tooth Clause? Y/N",
         "Missing Tooth Clause",
     ),
-    "pano_fmx": ("Pano/ FMX", "Pano/FMX", "Pano / FMX"),
-    "preventative_subject_to_annual_max": (
-        "Preventative/Diagnostic Subject to Annual Max? Yes/No",
-    ),
+    # History rows are typed. Empty aliases keep PDF notes from matching them.
+    "exam": (),
+    "prophy": (),
+    "bitewings": (),
+    "fluoride": (),
+    "pano_fmx": (),
+    "verified_by": (),
+    "date_verified": (),
+    # Filled from Benefit Plan Notes, not the form label.
+    "preventative_subject_to_annual_max": (),
+    "perm_molars_only": (),
+    "downgrades_posterior_composites": (),
+    "quads_allowed_one_day": (),
+    "frequency_d4910_d1110": (),
+    "paid_at_prep_or_seat": (),
     # Filled from the Coverage table, not a "Preventative:" label. An empty
-    # alias keeps "Preventative/Diagnostic Subject..." from matching this field.
+    # alias keeps a longer Preventative label from matching this field.
     "preventative": (),
     "basic": (),
     "major": (),
@@ -423,7 +480,7 @@ def _form_labels():
     labels = {}
     for key, label in FORM_FIELDS + OPTIONAL_FORM_FIELDS:
         aliases = _PDF_LABEL_ALIASES.get(key, (label,))
-        # Longest label first so "Individual Deductible Met" wins over shorter text.
+        # Longest label first so "Individual Deductible Remaining" wins over shorter text.
         labels[key] = tuple(sorted(set(aliases), key=len, reverse=True))
     return labels
 
@@ -699,6 +756,43 @@ def _carrier_column_values(page_word_lists):
                 "carrier_phone": phone,
             }
     return {}
+
+
+def _group_name_from_employer(page_word_lists):
+    """Group Name from the last Employer-column line, text before '$' without '-'."""
+    for words in page_word_lists or []:
+        employer = None
+        for word in words:
+            if _word_token(word) != "employer":
+                continue
+            employer = word
+            break
+        if not employer:
+            continue
+        left = float(employer.get("x0", 0))
+        lines = _column_lines(words, left, 10000, float(employer.get("top", 0)))
+        kept = []
+        previous_top = float(employer.get("top", 0))
+        for top, text in lines:
+            if kept and top - previous_top > 28:
+                break
+            lowered = text.lower()
+            if lowered.startswith(("annv", "term", "fees", "benefits")):
+                break
+            kept.append(text)
+            previous_top = top
+        chosen = ""
+        for text in kept:
+            if "$" in text:
+                chosen = text
+        if not chosen:
+            continue
+        before = chosen.split("$", 1)[0]
+        before = before.replace("-", "").replace("–", "").replace("—", "")
+        name = _clean_extracted(before)
+        if name:
+            return name
+    return ""
 
 
 _ANNIVERSARY_RE = re.compile(
@@ -1360,6 +1454,61 @@ def _age_limitation_max_for_category(page_word_lists, category):
     return ""
 
 
+def _display_age_limit(value):
+    """A max age of 0 means there is no age limit."""
+    text = _clean_extracted(value)
+    if text == "0":
+        return "No Age Limit"
+    return text
+
+
+# Percentage cells filled from a Category row's %Coverage column.
+_COVERAGE_PERCENT_KEYS = (
+    "preventative",
+    "basic",
+    "major",
+    "endo",
+    "perio",
+    "oral_surgery",
+    "periodic_exams",
+    "limited_exams",
+    "fmx_pano_frequency",
+    "pas_d0220",
+    "bitewings_d0274",
+    "prophy_coverage",
+    "fluoride_d1206",
+    "sealants_d1351",
+    "posterior_composite_d2391",
+    "crown_d2740",
+    "buildup_d2950",
+    "endo_d3310",
+    "perio_maint",
+    "srp_d4341",
+    "arestin_d4381",
+    "fmd_d4355",
+    "denture_d5110",
+    "implant_d6010",
+    "abutment_d6057",
+    "implant_crown_d6058",
+    "simple_extraction_d7140",
+    "surgical_extraction_d7210",
+    "palliative_d9110",
+    "sedation_d9223",
+    "nitrous_d9230",
+    "nightguard_d9944",
+    "orthodontics_coverage",
+)
+
+
+def _display_coverage(value):
+    """A category coverage of 0 means the benefit is not covered."""
+    text = _clean_extracted(value)
+    bare = text[:-1].strip() if text.endswith("%") else text
+    if bare == "0":
+        return "Not Covered"
+    return text
+
+
 def _frequency_limitation_for_category(page_word_lists, category):
     """Frequency Limitation text for one Coverage category, including wrapped lines."""
     target = str(category or "").strip().lower()
@@ -1371,6 +1520,215 @@ def _frequency_limitation_for_category(page_word_lists, category):
     return ""
 
 
+def _joined_row_text(row):
+    words = sorted(row, key=lambda word: float(word.get("x0", 0)))
+    return " ".join(
+        str(word.get("text") or "").strip()
+        for word in words
+        if str(word.get("text") or "").strip()
+    )
+
+
+_FLUORIDE_PLAN_NOTE_RE = re.compile(
+    r"^fluoride\s*\(\s*d1206\s*\)\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_SEALANTS_PLAN_NOTE_RE = re.compile(
+    r"^sealants\s*\(\s*d1351\s*\)\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_NIGHTGUARD_PLAN_NOTE_RE = re.compile(
+    r"^night\s*/\s*occlusal\s+guard\s*\(\s*d9944\s*/\s*d9945\s*\)\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_NITROUS_PLAN_NOTE_RE = re.compile(
+    r"^nitrous\s*\(\s*d9230\s*\)\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_PERIO_MAINT_PLAN_NOTE_RE = re.compile(
+    r"^perio\s+maintenance\s*\(\s*d4910\s*\)\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_ARESTIN_PLAN_NOTE_RE = re.compile(
+    r"^arestin\s*\(\s*d4381\s*\)\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_EXAMS_PLAN_NOTE_RE = re.compile(
+    r"^exams\s*\(\s*d0120\s*/\s*d0140\s*/\s*d0150\s*\)\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_DEDUCTIBLE_APPLIES_NOTE_RE = re.compile(
+    r"^deductible\s+applies\s+to\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_MAX_APPLIES_PREVENTATIVE_NOTE_RE = re.compile(
+    r"^does\s+max\s+apply\s+to\s+preventative\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_WAITING_PERIOD_APPLIES_NOTE_RE = re.compile(
+    r"^waiting\s+period\s+applies\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_PERM_MOLARS_NOTE_RE = re.compile(
+    r"^sealants\s*\(\s*d1351\s*\)\s*perm\s+molars\s+only\s*\?\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_FILLINGS_DOWNGRADE_NOTE_RE = re.compile(
+    r"^fillings\s+downgrade\s*\(\s*d2391\s*\)\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_QUADS_ONE_DAY_NOTE_RE = re.compile(
+    r"^srp\s*\(\s*d4341\s*/\s*d4342\s*\)\s*how\s+many\s+quads\s+allowed\s+in\s+one\s+day\s*\?\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_D4910_COMBINED_NOTE_RE = re.compile(
+    r"^(?:frequency\s+of\s+)?d4910\s+combined\s+with\s+d1110\s*\?\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+_PREP_OR_SEAT_NOTE_RE = re.compile(
+    r"^paid\s+on\s+prep\s+or\s+seat\s+date\s*\?\s*:?\s*(.*)$",
+    re.IGNORECASE,
+)
+
+
+def _is_note_continuation(text):
+    """A wrapped note line, not the next Benefit Plan Notes heading."""
+    words = text.split()
+    if not words:
+        return False
+    first = words[0]
+    if first[:1].islower():
+        return True
+    return first.casefold() in {
+        "a",
+        "an",
+        "and",
+        "at",
+        "by",
+        "for",
+        "from",
+        "in",
+        "of",
+        "on",
+        "or",
+        "over",
+        "per",
+        "the",
+        "to",
+        "under",
+        "with",
+    }
+
+
+def _benefit_plan_note(page_word_lists, label_re):
+    """Text after one labeled line inside Benefit Plan Notes."""
+    in_notes = False
+    found = False
+    parts = []
+    for words in page_word_lists or []:
+        for row in _cluster_word_rows(words):
+            text = re.sub(r"\s+", " ", _joined_row_text(row)).strip()
+            if not text:
+                continue
+            if not found and re.match(r"^benefit plan notes\b", text, re.IGNORECASE):
+                in_notes = True
+                continue
+            if not in_notes:
+                continue
+            if not found:
+                match = label_re.match(text)
+                if not match:
+                    continue
+                found = True
+                value = _clean_extracted(match.group(1))
+                if value:
+                    parts.append(value)
+                continue
+            if ":" in text or not _is_note_continuation(text):
+                return _clean_extracted(" ".join(parts))
+            parts.append(text)
+        if found:
+            break
+    if not found:
+        return ""
+    return _clean_extracted(" ".join(parts))
+
+
+def _fluoride_benefit_plan_note(page_word_lists):
+    """Note text for Fluoride (D1206) under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _FLUORIDE_PLAN_NOTE_RE)
+
+
+def _sealants_benefit_plan_note(page_word_lists):
+    """Note text for Sealants (D1351) under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _SEALANTS_PLAN_NOTE_RE)
+
+
+def _nightguard_benefit_plan_note(page_word_lists):
+    """Note text for Night/Occlusal Guard (D9944/D9945) under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _NIGHTGUARD_PLAN_NOTE_RE)
+
+
+def _nitrous_benefit_plan_note(page_word_lists):
+    """Note text for Nitrous (D9230) under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _NITROUS_PLAN_NOTE_RE)
+
+
+def _perio_maint_benefit_plan_note(page_word_lists):
+    """Note text for Perio Maintenance (D4910) under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _PERIO_MAINT_PLAN_NOTE_RE)
+
+
+def _arestin_benefit_plan_note(page_word_lists):
+    """Note text for Arestin (D4381) under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _ARESTIN_PLAN_NOTE_RE)
+
+
+def _exams_benefit_plan_note(page_word_lists):
+    """Note text for Exams (D0120/D0140/D0150) under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _EXAMS_PLAN_NOTE_RE)
+
+
+def _deductible_applies_note(page_word_lists):
+    """Note text for Deductible Applies to: under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _DEDUCTIBLE_APPLIES_NOTE_RE)
+
+
+def _max_applies_preventative_note(page_word_lists):
+    """Note text for Does Max Apply to Preventative: under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _MAX_APPLIES_PREVENTATIVE_NOTE_RE)
+
+
+def _waiting_period_applies_note(page_word_lists):
+    """Note text for Waiting Period Applies: under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _WAITING_PERIOD_APPLIES_NOTE_RE)
+
+
+def _perm_molars_note(page_word_lists):
+    """Note text for Sealants (D1351) Perm Molars only? under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _PERM_MOLARS_NOTE_RE)
+
+
+def _fillings_downgrade_note(page_word_lists):
+    """Note text for Fillings Downgrade(D2391) under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _FILLINGS_DOWNGRADE_NOTE_RE)
+
+
+def _quads_one_day_note(page_word_lists):
+    """Note text for SRP (D4341/D4342) How many quads allowed in one day?."""
+    return _benefit_plan_note(page_word_lists, _QUADS_ONE_DAY_NOTE_RE)
+
+
+def _d4910_combined_note(page_word_lists):
+    """Note text for D4910 combined with D1110? under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _D4910_COMBINED_NOTE_RE)
+
+
+def _prep_or_seat_note(page_word_lists):
+    """Note text for Paid on Prep or Seat Date? under Benefit Plan Notes."""
+    return _benefit_plan_note(page_word_lists, _PREP_OR_SEAT_NOTE_RE)
+
+
 def _plan_note_categories(page_word_lists):
     """Categories whose Frequency Limitation is exactly "Other - See plan notes"."""
     return [
@@ -1380,40 +1738,40 @@ def _plan_note_categories(page_word_lists):
     ]
 
 
-def _plan_note_field_key(category, index, used):
-    slug = re.sub(r"[^a-z0-9]+", "_", str(category or "").lower()).strip("_")
-    slug = slug or "category"
-    field = f"plan_note__{slug}"[:80]
-    if field in used:
-        field = f"plan_note__{index}_{slug}"[:80]
-    used.add(field)
-    return field
-
-
 def plan_note_form_fields(page_word_lists):
-    """One text field per category whose frequency says to see the plan notes.
+    """Text fields for output-PDF rows whose frequency says to see the plan notes.
 
-    The categories come from the uploaded PDF, so a different file produces
-    a different set of fields.
+    Categories that are not on the output PDF are skipped. A row already filled
+    from Benefit Plan Notes does not get a text field.
     """
     entries = []
     seen = set()
     used_fields = set()
-    for index, name in enumerate(_plan_note_categories(page_word_lists)):
+    filled_from_benefit_notes = {
+        "preventive: fluoride": _fluoride_benefit_plan_note(page_word_lists),
+        "preventive: sealant": _sealants_benefit_plan_note(page_word_lists),
+        "adjunct: nightguards": _nightguard_benefit_plan_note(page_word_lists),
+        "adjunct: conscious sedation": _nitrous_benefit_plan_note(page_word_lists),
+        "periodontics: perio maintenance": _perio_maint_benefit_plan_note(page_word_lists),
+        "periodontics: arestin": _arestin_benefit_plan_note(page_word_lists),
+        "diagnostic: limited exam": _exams_benefit_plan_note(page_word_lists),
+    }
+    for name in _plan_note_categories(page_word_lists):
+        if filled_from_benefit_notes.get(name.lower()):
+            continue
         key = name.lower()
         if key in seen:
             continue
         seen.add(key)
+        if key in _PLAN_NOTE_NO_TEXT_FIELD:
+            continue
         target = _PLAN_NOTE_TARGETS.get(key)
-        if target:
-            field, label = target
-            if field in used_fields:
-                field = _plan_note_field_key(name, index, used_fields)
-            else:
-                used_fields.add(field)
-        else:
-            field = _plan_note_field_key(name, index, used_fields)
-            label = name
+        if not target:
+            continue
+        field, label = target
+        if field in used_fields:
+            continue
+        used_fields.add(field)
         entries.append({"category": name, "field": field, "label": label})
     graft_frequency = _procedure_code_frequency(page_word_lists, "D7953")
     if graft_frequency is not None and not _limitation_text_for_form(graft_frequency):
@@ -1580,6 +1938,10 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
         found["insurance_mailing_address"] = carrier_values["insurance_mailing_address"]
     if carrier_values.get("carrier_phone"):
         found["carrier_phone"] = carrier_values["carrier_phone"]
+    if not found.get("group_name"):
+        group_name = _group_name_from_employer(page_word_lists)
+        if group_name:
+            found["group_name"] = group_name
     if not found.get("calendar_or_fiscal_year"):
         anniversary = _anniversary_from_words(page_word_lists)
         if anniversary:
@@ -1603,9 +1965,13 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
         if ortho_lifetime_max:
             found["ortho_lifetime_max"] = ortho_lifetime_max
     if not found.get("deductible_applies_to"):
-        applies = _deductible_applies_categories(page_word_lists)
+        applies = _deductible_applies_note(page_word_lists)
         if applies:
             found["deductible_applies_to"] = applies
+    if not found.get("preventative_subject_to_annual_max"):
+        max_applies = _max_applies_preventative_note(page_word_lists)
+        if max_applies:
+            found["preventative_subject_to_annual_max"] = max_applies
     if not found.get("preventative"):
         preventative = _coverage_percent_for_category(page_word_lists, "Diagnostic")
         if preventative:
@@ -1713,11 +2079,12 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
         if sealants_d1351:
             found["sealants_d1351"] = sealants_d1351
     if not found.get("sealants_limitations"):
-        sealants_limit = _limitation_text_for_form(
-            _frequency_limitation_for_category(
-                page_word_lists, "Preventive: Sealant"
-            )
+        raw_sealants_limit = _frequency_limitation_for_category(
+            page_word_lists, "Preventive: Sealant"
         )
+        sealants_limit = _limitation_text_for_form(raw_sealants_limit)
+        if not sealants_limit and _SEE_PLAN_NOTES_RE.fullmatch(raw_sealants_limit):
+            sealants_limit = _sealants_benefit_plan_note(page_word_lists)
         if sealants_limit:
             found["sealants_limitations"] = sealants_limit
     if not found.get("age_limit_fluoride"):
@@ -1725,13 +2092,13 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
             page_word_lists, "Preventive: Fluoride"
         )
         if age_limit_fluoride:
-            found["age_limit_fluoride"] = age_limit_fluoride
+            found["age_limit_fluoride"] = _display_age_limit(age_limit_fluoride)
     if not found.get("age_limit_sealants"):
         age_limit_sealants = _age_limitation_max_for_category(
             page_word_lists, "Preventive: Sealant"
         )
         if age_limit_sealants:
-            found["age_limit_sealants"] = age_limit_sealants
+            found["age_limit_sealants"] = _display_age_limit(age_limit_sealants)
     if not found.get("prophy_limitations"):
         prophy_limit = _limitation_text_for_form(
             _frequency_limitation_for_category(page_word_lists, "Preventive")
@@ -1791,11 +2158,12 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
         if endo_limit:
             found["endo_d3310_limitations"] = endo_limit
     if not found.get("perio_maint_limitations"):
-        perio_maint_limit = _limitation_text_for_form(
-            _frequency_limitation_for_category(
-                page_word_lists, "Periodontics: Perio Maintenance"
-            )
+        raw_perio_maint_limit = _frequency_limitation_for_category(
+            page_word_lists, "Periodontics: Perio Maintenance"
         )
+        perio_maint_limit = _limitation_text_for_form(raw_perio_maint_limit)
+        if not perio_maint_limit and _SEE_PLAN_NOTES_RE.fullmatch(raw_perio_maint_limit):
+            perio_maint_limit = _perio_maint_benefit_plan_note(page_word_lists)
         if perio_maint_limit:
             found["perio_maint_limitations"] = perio_maint_limit
     if not found.get("perio_maint"):
@@ -1815,11 +2183,12 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
         if srp_limit:
             found["srp_d4341_limitations"] = srp_limit
     if not found.get("arestin_d4381_limitations"):
-        arestin_limit = _limitation_text_for_form(
-            _frequency_limitation_for_category(
-                page_word_lists, "Periodontics: Arestin"
-            )
+        raw_arestin_limit = _frequency_limitation_for_category(
+            page_word_lists, "Periodontics: Arestin"
         )
+        arestin_limit = _limitation_text_for_form(raw_arestin_limit)
+        if not arestin_limit and _SEE_PLAN_NOTES_RE.fullmatch(raw_arestin_limit):
+            arestin_limit = _arestin_benefit_plan_note(page_word_lists)
         if arestin_limit:
             found["arestin_d4381_limitations"] = arestin_limit
     if not found.get("arestin_d4381"):
@@ -1962,19 +2331,21 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
         if nitrous_d9230:
             found["nitrous_d9230"] = nitrous_d9230
     if not found.get("nitrous_d9230_limitations"):
-        nitrous_limit = _limitation_text_for_form(
-            _frequency_limitation_for_category(
-                page_word_lists, "Adjunct: Conscious Sedation"
-            )
+        raw_nitrous_limit = _frequency_limitation_for_category(
+            page_word_lists, "Adjunct: Conscious Sedation"
         )
+        nitrous_limit = _limitation_text_for_form(raw_nitrous_limit)
+        if not nitrous_limit and _SEE_PLAN_NOTES_RE.fullmatch(raw_nitrous_limit):
+            nitrous_limit = _nitrous_benefit_plan_note(page_word_lists)
         if nitrous_limit:
             found["nitrous_d9230_limitations"] = nitrous_limit
     if not found.get("nightguard_d9944_limitations"):
-        nightguard_limit = _limitation_text_for_form(
-            _frequency_limitation_for_category(
-                page_word_lists, "Adjunct: Nightguards"
-            )
+        raw_nightguard_limit = _frequency_limitation_for_category(
+            page_word_lists, "Adjunct: Nightguards"
         )
+        nightguard_limit = _limitation_text_for_form(raw_nightguard_limit)
+        if not nightguard_limit and _SEE_PLAN_NOTES_RE.fullmatch(raw_nightguard_limit):
+            nightguard_limit = _nightguard_benefit_plan_note(page_word_lists)
         if nightguard_limit:
             found["nightguard_d9944_limitations"] = nightguard_limit
     if not found.get("nightguard_d9944"):
@@ -1994,31 +2365,56 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
             page_word_lists, "Orthodontics"
         )
         if ortho_age_limits:
-            found["ortho_age_limits"] = ortho_age_limits
+            found["ortho_age_limits"] = _display_age_limit(ortho_age_limits)
     if not found.get("ortho_deductible"):
         ortho_deductible = _ortho_deductible_text(page_word_lists)
         if ortho_deductible:
             found["ortho_deductible"] = ortho_deductible
     if not found.get("fluoride_d1206_limitations"):
-        fluoride_limit = _limitation_text_for_form(
-            _frequency_limitation_for_category(
-                page_word_lists, "Preventive: Fluoride"
-            )
+        raw_fluoride_limit = _frequency_limitation_for_category(
+            page_word_lists, "Preventive: Fluoride"
         )
+        fluoride_limit = _limitation_text_for_form(raw_fluoride_limit)
+        if not fluoride_limit and _SEE_PLAN_NOTES_RE.fullmatch(raw_fluoride_limit):
+            fluoride_limit = _fluoride_benefit_plan_note(page_word_lists)
         if fluoride_limit:
             found["fluoride_d1206_limitations"] = fluoride_limit
     if not found.get("limited_exams_limitations"):
-        limited_limit = _limitation_text_for_form(
-            _frequency_limitation_for_category(
-                page_word_lists, "Diagnostic: Limited Exam"
-            )
+        raw_limited_limit = _frequency_limitation_for_category(
+            page_word_lists, "Diagnostic: Limited Exam"
         )
+        limited_limit = _limitation_text_for_form(raw_limited_limit)
+        if not limited_limit and _SEE_PLAN_NOTES_RE.fullmatch(raw_limited_limit):
+            limited_limit = _exams_benefit_plan_note(page_word_lists)
         if limited_limit:
             found["limited_exams_limitations"] = limited_limit
     if not found.get("waiting_periods"):
-        waiting_periods = _waiting_period_entries(page_word_lists)
+        waiting_periods = _waiting_period_applies_note(page_word_lists)
         if waiting_periods:
             found["waiting_periods"] = waiting_periods
+    if not found.get("perm_molars_only"):
+        perm_molars = _perm_molars_note(page_word_lists)
+        if perm_molars:
+            found["perm_molars_only"] = perm_molars
+    if not found.get("downgrades_posterior_composites"):
+        fillings_downgrade = _fillings_downgrade_note(page_word_lists)
+        if fillings_downgrade:
+            found["downgrades_posterior_composites"] = fillings_downgrade
+    if not found.get("quads_allowed_one_day"):
+        quads_one_day = _quads_one_day_note(page_word_lists)
+        if quads_one_day:
+            found["quads_allowed_one_day"] = quads_one_day
+    if not found.get("frequency_d4910_d1110"):
+        d4910_combined = _d4910_combined_note(page_word_lists)
+        if d4910_combined:
+            found["frequency_d4910_d1110"] = d4910_combined
+    if not found.get("paid_at_prep_or_seat"):
+        prep_or_seat = _prep_or_seat_note(page_word_lists)
+        if prep_or_seat:
+            found["paid_at_prep_or_seat"] = prep_or_seat
+    for key in _COVERAGE_PERCENT_KEYS:
+        if found.get(key):
+            found[key] = _display_coverage(found[key])
     found["_plan_notes"] = plan_note_form_fields(page_word_lists)
     return text, found
 
@@ -2038,7 +2434,7 @@ def fill_missing_fields(current_values, extracted_values):
             extracted = ""
         if current:
             filled[key] = current
-        elif extracted:
+        elif extracted and key not in HISTORY_MANUAL_FIELD_KEYS:
             filled[key] = extracted
             updates[key] = extracted
         else:
@@ -2074,6 +2470,14 @@ def _join_csv_parts(*parts):
     return ", ".join(cleaned)
 
 
+def _location_doctor_value(location, provider):
+    location = str(location or "").strip()
+    provider = str(provider or "").strip()
+    if location and provider:
+        return f"{location}/ {provider}"
+    return location or provider
+
+
 def build_output_pdf_bytes(values):
     """Build bordered Imagen form PDF (label + value / Percentage + Limitations)."""
     from reportlab.lib import colors
@@ -2087,10 +2491,10 @@ def build_output_pdf_bytes(values):
     doc = SimpleDocTemplate(
         buffer,
         pagesize=letter,
-        leftMargin=0.75 * inch,
-        rightMargin=0.75 * inch,
-        topMargin=0.75 * inch,
-        bottomMargin=0.75 * inch,
+        leftMargin=0.45 * inch,
+        rightMargin=0.45 * inch,
+        topMargin=0.4 * inch,
+        bottomMargin=0.4 * inch,
     )
 
     header_bg = colors.HexColor("#60caf3")
@@ -2099,23 +2503,23 @@ def build_output_pdf_bytes(values):
     cell_style = ParagraphStyle(
         "ImagenCell",
         fontName="Helvetica",
-        fontSize=11,
-        leading=14,
+        fontSize=8,
+        leading=9,
         textColor=colors.HexColor("#222222"),
     )
     header_style = ParagraphStyle(
         "ImagenHeader",
         fontName="Helvetica-Bold",
-        fontSize=13,
-        leading=16,
+        fontSize=9,
+        leading=11,
         alignment=1,  # center
         textColor=colors.white,
     )
     subheader_style = ParagraphStyle(
         "ImagenSubHeader",
         fontName="Helvetica-Bold",
-        fontSize=11,
-        leading=14,
+        fontSize=8,
+        leading=9,
         alignment=1,
         textColor=colors.white,
     )
@@ -2145,10 +2549,28 @@ def build_output_pdf_bytes(values):
         text = str(values.get(key) or "").strip()
         if key in DATE_FIELD_KEYS:
             return _format_mmddyyyy(text)
+        if key in ("age_limit_fluoride", "age_limit_sealants", "ortho_age_limits"):
+            return _display_age_limit(text)
+        if key in _COVERAGE_PERCENT_KEYS:
+            return _display_coverage(text)
         return text
+
+    def percent(value):
+        text = str(value or "").strip()
+        if not text or text == "Not Covered" or text.endswith("%"):
+            return text
+        return f"{text}%"
+
+    def pct(key):
+        return cell(percent(v(key)))
 
     personal_rows = [
         section_header("Personal Information"),
+        label_value_row(
+            "Location Name/ Doctor Name",
+            _location_doctor_value(values.get("location"), values.get("provider_name")),
+        ),
+        label_value_row("Appointment Date", v("appointment_date")),
         label_value_row("Patient name, DOB", patient_value),
         label_value_row("Subscriber Name, DOB", subscriber_value),
         label_value_row("Subscriber ID #", subscriber_id),
@@ -2167,15 +2589,15 @@ def build_output_pdf_bytes(values):
         label_value_row("Annual Max Amount", v("annual_max_amount")),
         label_value_row("Annual Max Remaining", v("annual_max_remaining")),
         label_value_row("Individual Deductible", v("individual_deductible")),
-        label_value_row("Individual Deductible Met", v("individual_deductible_met")),
+        label_value_row("Individual Deductible Remaining", v("individual_deductible_met")),
         label_value_row("Family Deductible", v("family_deductible")),
-        label_value_row("Family Deductible Met", v("family_deductible_met")),
+        label_value_row("Family Deductible Remaining", v("family_deductible_met")),
         label_value_row(
             "Deductible Applies to: Prev/Basic/Major/Ortho",
             v("deductible_applies_to"),
         ),
         label_value_row(
-            "Preventative/Diagnostic Subject to Annual Max? Yes/No",
+            "Does Max Apply to Preventative",
             v("preventative_subject_to_annual_max"),
         ),
     ]
@@ -2204,42 +2626,42 @@ def build_output_pdf_bytes(values):
         ],
         [
             cell("Periodic Exams (D0120)"),
-            cell(v("periodic_exams")),
+            pct("periodic_exams"),
             cell(v("periodic_exams_limitations")),
         ],
         [
             cell("Limited Exams (D0140):"),
-            cell(v("limited_exams")),
+            pct("limited_exams"),
             cell(v("limited_exams_limitations")),
         ],
         [
             cell("FMX/Pano Frequency (D0210/D0330)"),
-            cell(v("fmx_pano_frequency")),
+            pct("fmx_pano_frequency"),
             cell(v("fmx_pano_frequency_limitations")),
         ],
         # Merged Percentage + Limitations into one value cell
         [cell("FMX/Pano Shared freq? Yes/No"), cell(v("fmx_pano_shared_freq")), ""],
-        [cell("D0220: PAs"), cell(v("pas_d0220")), cell(v("pas_d0220_limitations"))],
+        [cell("D0220: PAs"), pct("pas_d0220"), cell(v("pas_d0220_limitations"))],
         [
             cell("Bitewings (D0274)"),
-            cell(v("bitewings_d0274")),
+            pct("bitewings_d0274"),
             cell(v("bitewings_d0274_limitations")),
         ],
         [
             cell("Prophy (D1120 or D1110)"),
-            cell(v("prophy_coverage")),
+            pct("prophy_coverage"),
             cell(v("prophy_limitations")),
         ],
         [
             cell("Fluoride (D1206)"),
-            cell(v("fluoride_d1206")),
+            pct("fluoride_d1206"),
             cell(v("fluoride_d1206_limitations")),
         ],
         # Merged Percentage + Limitations into one value cell
         [cell("Age Limit on Fluoride?"), cell(v("age_limit_fluoride")), ""],
         [
             cell("Sealants (D1351)"),
-            cell(v("sealants_d1351")),
+            pct("sealants_d1351"),
             cell(v("sealants_limitations")),
         ],
         # Merged Percentage + Limitations into one value cell
@@ -2249,29 +2671,29 @@ def build_output_pdf_bytes(values):
         ["", "", ""],
         [
             cell("D2391 Posterior Composite"),
-            cell(v("posterior_composite_d2391")),
+            pct("posterior_composite_d2391"),
             cell(v("posterior_composite_d2391_limitations")),
         ],
         # Merged Percentage + Limitations into one value cell
         [
-            cell("Downgrades on Posterior Composites? Yes/No"),
+            cell("Fillings Downgrade(D2391)"),
             cell(v("downgrades_posterior_composites")),
             "",
         ],
         # Empty row spanning label + Percentage + Limitations
         ["", "", ""],
-        [cell("D2740 Posterior Crown:"), cell(v("crown_d2740")), cell(v("crown_d2740_limitations"))],
+        [cell("D2740 Posterior Crown:"), pct("crown_d2740"), cell(v("crown_d2740_limitations"))],
         # Merged Percentage + Limitations into one value cell
         [cell("Crowns Downgrade:"), cell(v("crowns_downgrade")), ""],
-        [cell("D2950 Build Up"), cell(v("buildup_d2950")), cell(v("buildup_d2950_limitations"))],
+        [cell("D2950 Build Up"), pct("buildup_d2950"), cell(v("buildup_d2950_limitations"))],
         # Merged Percentage + Limitations into one value cell
         [cell("Paid at Prep or Seat Date?"), cell(v("paid_at_prep_or_seat")), ""],
-        [cell("Endo D3310"), cell(v("endo_d3310")), cell(v("endo_d3310_limitations"))],
+        [cell("Endo D3310"), pct("endo_d3310"), cell(v("endo_d3310_limitations"))],
         # Empty row spanning label + Percentage + Limitations
         ["", "", ""],
         [
             cell("Perio Maintenance (D4910)"),
-            cell(v("perio_maint")),
+            pct("perio_maint"),
             cell(v("perio_maint_limitations")),
         ],
         # Merged Percentage + Limitations into one value cell
@@ -2282,7 +2704,7 @@ def build_output_pdf_bytes(values):
         ],
         [
             cell("Scaling & Root Planning (D4341/D4342)"),
-            cell(v("srp_d4341")),
+            pct("srp_d4341"),
             cell(v("srp_d4341_limitations")),
         ],
         # Merged Percentage + Limitations into one value cell
@@ -2291,71 +2713,71 @@ def build_output_pdf_bytes(values):
             cell(v("quads_allowed_one_day")),
             "",
         ],
-        [cell("D4381 Arestin"), cell(v("arestin_d4381")), cell(v("arestin_d4381_limitations"))],
-        [cell("D4355 FMD"), cell(v("fmd_d4355")), cell(v("fmd_d4355_limitations"))],
+        [cell("D4381 Arestin"), pct("arestin_d4381"), cell(v("arestin_d4381_limitations"))],
+        [cell("D4355 FMD"), pct("fmd_d4355"), cell(v("fmd_d4355_limitations"))],
         # Empty row spanning label + Percentage + Limitations
         ["", "", ""],
         [
             cell("D5110 Denture"),
-            cell(v("denture_d5110")),
+            pct("denture_d5110"),
             cell(v("denture_d5110_limitations")),
         ],
         # Empty row spanning label + Percentage + Limitations
         ["", "", ""],
         [
             cell("D6010 Implant"),
-            cell(v("implant_d6010")),
+            pct("implant_d6010"),
             cell(v("implant_d6010_limitations")),
         ],
         [
             cell("D6057 Abutment"),
-            cell(v("abutment_d6057")),
+            pct("abutment_d6057"),
             cell(v("abutment_d6057_limitations")),
         ],
         [
             cell("D6058 Implant Crown"),
-            cell(v("implant_crown_d6058")),
+            pct("implant_crown_d6058"),
             cell(v("implant_crown_d6058_limitations")),
         ],
         [
             cell("D7140 Simple Extraction"),
-            cell(v("simple_extraction_d7140")),
+            pct("simple_extraction_d7140"),
             cell(v("simple_extraction_d7140_limitations")),
         ],
         [
             cell("D7210 Surgical Extraction"),
-            cell(v("surgical_extraction_d7210")),
+            pct("surgical_extraction_d7210"),
             cell(v("surgical_extraction_d7210_limitations")),
         ],
         [
             cell("D7953 Bone Graft"),
-            cell(v("bone_graft_d7953")),
+            pct("bone_graft_d7953"),
             cell(v("bone_graft_d7953_limitations")),
         ],
         [
             cell("D9110 Palliative"),
-            cell(v("palliative_d9110")),
+            pct("palliative_d9110"),
             cell(v("palliative_d9110_limitations")),
         ],
         [
             cell("D9223 Sedation"),
-            cell(v("sedation_d9223")),
+            pct("sedation_d9223"),
             cell(v("sedation_d9223_limitations")),
         ],
         [
             cell("D9230 Nitrous"),
-            cell(v("nitrous_d9230")),
+            pct("nitrous_d9230"),
             cell(v("nitrous_d9230_limitations")),
         ],
         [
             cell("D9944 Occlusal Guard/Limitation"),
-            cell(v("nightguard_d9944")),
+            pct("nightguard_d9944"),
             cell(v("nightguard_d9944_limitations")),
         ],
     ]
     orthodontics_rows = [
         section_header("Orthodontics"),
-        [cell("Orthodontics"), cell(v("orthodontics_coverage")), cell(v("orthodontics_notes"))],
+        [cell("Orthodontics"), pct("orthodontics_coverage"), cell(v("orthodontics_notes"))],
         [cell("Age Limits"), cell(v("ortho_age_limits")), ""],
         [cell("Ortho Lifetime Max"), cell(v("ortho_lifetime_max")), ""],
         [cell("Ortho LTM Remaining"), cell(v("ortho_ltm_remaining")), ""],
@@ -2403,7 +2825,7 @@ def build_output_pdf_bytes(values):
         frequencies_start + 10,  # Age Limit on Fluoride?
         frequencies_start + 12,  # Age Limit on Sealants
         frequencies_start + 13,  # Perm Molars only?
-        frequencies_start + 16,  # Downgrades on Posterior Composites?
+        frequencies_start + 16,  # Fillings Downgrade(D2391)
         frequencies_start + 19,  # Crowns Downgrade:
         frequencies_start + 21,  # Paid at Prep or Seat Date?
         frequencies_start + 25,  # Frequency of D4910 combined with D1110?
@@ -2439,14 +2861,16 @@ def build_output_pdf_bytes(values):
     # Empty colored bar after Pano/FMX (club all columns, header background).
     orthodontics_empty_bar_row = orthodontics_start + len(orthodontics_rows) - 3
 
-    col_widths = [3.0 * inch, 2.0 * inch, 2.0 * inch]
+    col_widths = [3.35 * inch, 1.05 * inch, 3.2 * inch]
     table = Table(table_data, colWidths=col_widths, hAlign="LEFT")
     style_commands = [
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 10),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-        ("TOPPADDING", (0, 0), (-1, -1), 10),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("LEFTPADDING", (1, 0), (1, -1), 2),
+        ("RIGHTPADDING", (1, 0), (1, -1), 2),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
         ("BOX", (0, 0), (-1, -1), 1, border),
         ("INNERGRID", (0, 0), (-1, -1), 1, border),
         ("BACKGROUND", (0, 0), (-1, -1), colors.white),
@@ -2464,6 +2888,8 @@ def build_output_pdf_bytes(values):
         style_commands.append(("SPAN", (1, row_idx), (last_col, row_idx)))
     for row_idx in frequencies_full_span_rows:
         style_commands.append(("SPAN", (0, row_idx), (last_col, row_idx)))
+        style_commands.append(("TOPPADDING", (0, row_idx), (last_col, row_idx), 1))
+        style_commands.append(("BOTTOMPADDING", (0, row_idx), (last_col, row_idx), 1))
     style_commands.extend(
         [
             (
@@ -2687,8 +3113,18 @@ PAGE_TEMPLATE = """
             color: #fff;
             cursor: not-allowed;
         }
+        input[readonly] {
+            background: #f4f5f9;
+            color: #333;
+        }
+        .form-toolbar {
+            display: flex;
+            justify-content: flex-end;
+            margin: 0 0 16px;
+        }
+        #edit-filled-btn { padding: 10px 18px; font-size: 14px; }
         .status {
-            margin: 16px 0;
+            margin: 0 0 12px;
             padding: 12px 16px;
             border-radius: 8px;
             display: none;
@@ -2788,13 +3224,14 @@ PAGE_TEMPLATE = """
 </head>
 <body>
     {% macro field_input(key) %}
+    {% set current = values.get(key, '') %}
     {% if key in date_fields %}
     <div class="date-field">
-        <input type="text" id="{{ key }}" name="{{ key }}" placeholder="MM/DD/YYYY" maxlength="10" inputmode="numeric" value="{{ values.get(key, '') }}" autocomplete="off">
-        <input type="date" id="{{ key }}_picker" aria-label="Choose date" value="{{ date_input_value(values.get(key, '')) }}">
+        <input type="text" id="{{ key }}" name="{{ key }}" placeholder="MM/DD/YYYY" maxlength="10" inputmode="numeric" value="{{ current }}" autocomplete="off"{% if current %} readonly{% endif %}>
+        <input type="date" id="{{ key }}_picker" aria-label="Choose date" value="{{ date_input_value(current) }}"{% if current %} disabled{% endif %}>
     </div>
     {% else %}
-    <input type="text" id="{{ key }}" name="{{ key }}" placeholder="{{ placeholders.get(key, '') }}" value="{{ values.get(key, '') }}">
+    <input type="text" id="{{ key }}" name="{{ key }}" placeholder="{{ placeholders.get(key, '') }}" value="{{ current }}"{% if current %} readonly{% endif %}>
     {% endif %}
     {% endmacro %}
     <div class="sidebar">
@@ -2809,9 +3246,11 @@ PAGE_TEMPLATE = """
     <div class="main-content">
         <div class="section">
             <h2>Imagen Row Form</h2>
-            <p class="hint">Values from the allocation Link fill in automatically. Upload a PDF to add a text field for each Frequency Limitation that says “Other - See plan notes.” Preview fills the other matching fields and opens the PDF.</p>
-            <div id="status" class="status"></div>
+            <p class="hint">Values from the allocation Link fill in automatically. Upload a PDF to fill matching fields. A text field is added only when an output-PDF row says “Other - See plan notes” and that note is not already in the PDF. Preview fills the other matching fields and opens the PDF.</p>
             <form id="imagen-row-form">
+                <div class="form-toolbar">
+                    <button type="button" class="secondary" id="edit-filled-btn">Edit filled fields</button>
+                </div>
                 {% for key, label in pdf_only_fields %}
                 <input type="hidden" id="{{ key }}" name="{{ key }}" value="{{ values.get(key, '') }}">
                 {% endfor %}
@@ -2843,6 +3282,7 @@ PAGE_TEMPLATE = """
                     </div>
                     <div id="plan-note-fields"></div>
                     <div class="form-footer">
+                        <div id="status" class="status" role="status"></div>
                         <div class="actions">
                             <button type="button" class="secondary" id="preview-btn">Preview</button>
                             <button type="submit" id="process-btn" disabled>Process</button>
@@ -2877,6 +3317,31 @@ PAGE_TEMPLATE = """
         const previewLoader = document.getElementById('preview-loader');
         const previewLoaderText = document.getElementById('preview-loader-text');
         let previewObjectUrl = null;
+        let filledFieldsEditable = false;
+
+        function lockFilledInput(input) {
+            if (!input || input.type !== 'text') return;
+            if (!String(input.value || '').trim()) return;
+            input.readOnly = true;
+            input.dataset.filledLock = '1';
+            const picker = document.getElementById(input.id + '_picker');
+            if (picker) picker.disabled = true;
+        }
+
+        function unlockFilledFields() {
+            filledFieldsEditable = true;
+            form.querySelectorAll('input[data-filled-lock]').forEach(function (input) {
+                input.readOnly = false;
+                delete input.dataset.filledLock;
+                const picker = document.getElementById(input.id + '_picker');
+                if (picker) picker.disabled = false;
+            });
+            const button = document.getElementById('edit-filled-btn');
+            if (button) {
+                button.disabled = true;
+                button.textContent = 'Filled fields are editable';
+            }
+        }
 
         function setPreviewLoading(active, message) {
             if (message && previewLoaderText) previewLoaderText.textContent = message;
@@ -3036,6 +3501,35 @@ PAGE_TEMPLATE = """
             return res.blob();
         }
 
+        function uploadPdfNameError(filename, patientName, payer) {
+            const part = function (value) {
+                return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+            };
+            const patient = part(patientName);
+            const payerPart = part(payer);
+            const expected = String(patientName || '').trim() + ' - ' + String(payer || '').trim() + '.pdf';
+            if (!patient || !payerPart) {
+                return 'Open the patient link before uploading a PDF. Patient Name and (PMS) Payer are required to check the file.';
+            }
+            let base = String(filename || '').trim();
+            const slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\\\'));
+            if (slash >= 0) base = base.slice(slash + 1);
+            if (base.toLowerCase().endsWith('.pdf')) base = base.slice(0, -4);
+            const stem = part(base);
+            let rest = stem.slice(patient.length);
+            if (stem.slice(0, patient.length) !== patient) {
+                return 'This PDF does not match the patient on this link. Upload ' + expected + '.';
+            }
+            if (rest.charAt(0) === ' ') rest = rest.slice(1);
+            if (rest.charAt(0) !== '-') {
+                return 'This PDF does not match the patient on this link. Upload ' + expected + '.';
+            }
+            rest = rest.slice(1);
+            if (rest.charAt(0) === ' ') rest = rest.slice(1);
+            if (rest === payerPart) return '';
+            return 'This PDF does not match the patient on this link. Upload ' + expected + '.';
+        }
+
         async function fillFromUploadedPdf() {
             const pdfInput = document.getElementById('pdf');
             if (!pdfInput.files.length) {
@@ -3053,6 +3547,10 @@ PAGE_TEMPLATE = """
                     return { ok: false, updated: [], planNotes: [] };
                 }
                 const values = payload.values || {};
+                const wasEmpty = {};
+                form.querySelectorAll('input[type="text"]').forEach(function (input) {
+                    if (!String(input.value || '').trim()) wasEmpty[input.id] = true;
+                });
                 Object.keys(values).forEach(function (key) {
                     const input = document.getElementById(key);
                     if (!input) return;
@@ -3061,6 +3559,9 @@ PAGE_TEMPLATE = """
                     input.value = next;
                     const picker = document.getElementById(key + '_picker');
                     if (picker) picker.value = toIsoDate(next);
+                    if (!filledFieldsEditable && wasEmpty[key] && String(next).trim()) {
+                        lockFilledInput(input);
+                    }
                 });
                 renderPlanNoteFields(payload.plan_notes || []);
                 updateProcessButton();
@@ -3076,6 +3577,17 @@ PAGE_TEMPLATE = """
             if (!pdfInput.files.length) {
                 renderPlanNoteFields([]);
                 clearFieldValidation();
+                return;
+            }
+            const selected = pdfInput.files[0];
+            const nameError = uploadPdfNameError(
+                selected.name,
+                document.getElementById('patient_name').value,
+                document.getElementById('pms_payer').value
+            );
+            if (nameError) {
+                pdfInput.value = '';
+                showStatus(nameError, 'error');
                 return;
             }
             setPreviewLoading(true, 'Filling details…');
@@ -3232,6 +3744,8 @@ PAGE_TEMPLATE = """
         });
 
         updateProcessButton();
+        form.querySelectorAll('input[readonly]').forEach(lockFilledInput);
+        document.getElementById('edit-filled-btn').addEventListener('click', unlockFilledFields);
     </script>
 </body>
 </html>
