@@ -7350,12 +7350,16 @@ def imagen_row_extract_pdf():
     )
 
 
-def _imagen_row_pdf_response(as_attachment):
+def _imagen_row_pdf_response(as_attachment, variant="bv"):
     values = imagen_row_form.apply_plan_notes_from_form(
         imagen_row_form.values_from_form(request.form),
         request.form,
     )
-    missing = imagen_row_form.missing_required_fields(values)
+    missing = (
+        imagen_row_form.missing_ev_fields(values)
+        if variant == "ev"
+        else imagen_row_form.missing_required_fields(values)
+    )
     if missing:
         return (
             jsonify(
@@ -7365,12 +7369,13 @@ def _imagen_row_pdf_response(as_attachment):
             ),
             400,
         )
-    pdf_bytes = imagen_row_form.build_output_pdf_bytes(values)
+    pdf_bytes = imagen_row_form.build_output_pdf_bytes(values, variant=variant)
+    download_name = "imagen-row-ev.pdf" if variant == "ev" else "imagen-row.pdf"
     return send_file(
         io.BytesIO(pdf_bytes),
         mimetype="application/pdf",
         as_attachment=as_attachment,
-        download_name="imagen-row.pdf",
+        download_name=download_name,
     )
 
 
@@ -7382,6 +7387,11 @@ def imagen_row_preview():
 @app.route("/imagen-row/process", methods=["POST"])
 def imagen_row_process():
     return _imagen_row_pdf_response(as_attachment=True)
+
+
+@app.route("/imagen-row/process-ev", methods=["POST"])
+def imagen_row_process_ev():
+    return _imagen_row_pdf_response(as_attachment=True, variant="ev")
 
 
 @app.route("/comparison")

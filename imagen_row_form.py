@@ -127,6 +127,10 @@ _PLAN_NOTE_TARGETS = {
         "limited_exams_limitations",
         "Limited Exams (D0140) Limitations",
     ),
+    "diagnostic: xray - pa": (
+        "pas_d0220_limitations",
+        "D0220: PAs Limitations",
+    ),
     "preventive: fluoride": (
         "fluoride_d1206_limitations",
         "Fluoride (D1206) Limitations",
@@ -134,6 +138,10 @@ _PLAN_NOTE_TARGETS = {
     "preventive: sealant": (
         "sealants_limitations",
         "Sealants (D1351) Limitations",
+    ),
+    "restorative": (
+        "posterior_composite_d2391_limitations",
+        "D2391 Posterior Composite Limitations",
     ),
     "restorative: crowns": (
         "crown_d2740_limitations",
@@ -154,6 +162,10 @@ _PLAN_NOTE_TARGETS = {
     "periodontics: perio maintenance": (
         "perio_maint_limitations",
         "Perio Maintenance (D4910) Limitations",
+    ),
+    "endodontics": (
+        "endo_d3310_limitations",
+        "Endo D3310 Limitations",
     ),
     "orthodontics": ("orthodontics_notes", "Orthodontics Limitations"),
     "adjunct": (
@@ -233,6 +245,27 @@ OPTIONAL_FORM_FIELDS = tuple(
 FORM_FIELD_KEYS = tuple(key for key, _label in FORM_FIELDS)
 OPTIONAL_FORM_FIELD_KEYS = tuple(key for key, _label in OPTIONAL_FORM_FIELDS)
 PDF_ONLY_FIELD_KEYS = tuple(key for key, _label in PDF_ONLY_FIELDS)
+# Visible inputs on the one-page EV PDF, through Age Limit on Sealants,
+# plus Verified By and Date Verified.
+EV_FORM_FIELD_KEYS = FORM_FIELD_KEYS + tuple(
+    key
+    for key, _label in (
+        PERSONAL_DETAIL_FORM_FIELDS
+        + BENEFIT_DETAIL_FORM_FIELDS
+        + COVERAGE_DETAIL_FORM_FIELDS
+    )
+) + (
+    "fmx_pano_shared_freq",
+    "age_limit_fluoride",
+    "age_limit_sealants",
+    "verified_by",
+    "date_verified",
+)
+EV_PLAN_NOTE_FIELD_KEYS = (
+    "limited_exams_limitations",
+    "fluoride_d1206_limitations",
+    "sealants_limitations",
+)
 ALL_FORM_FIELD_KEYS = FORM_FIELD_KEYS + OPTIONAL_FORM_FIELD_KEYS + PDF_ONLY_FIELD_KEYS
 _FILL_FIELDS = FORM_FIELDS + OPTIONAL_FORM_FIELDS + PDF_ONLY_FIELDS
 
@@ -1181,9 +1214,10 @@ def _deductible_waived_for_category(page_word_lists, category):
 
 
 def _ortho_deductible_text(page_word_lists):
-    """Ortho Deductible label when Orthodontics Ded. Waived is NO."""
-    if _deductible_waived_for_category(page_word_lists, "Orthodontics") == "no":
-        return "Deductible Apply"
+    """Ded. Waived value on the Coverage row whose Category is exactly Orthodontics."""
+    flag = _deductible_waived_for_category(page_word_lists, "Orthodontics")
+    if flag in {"yes", "no"}:
+        return flag.upper()
     return ""
 
 
@@ -1498,6 +1532,14 @@ _COVERAGE_PERCENT_KEYS = (
     "nightguard_d9944",
     "orthodontics_coverage",
 )
+# These follow the Orthodontics %Coverage value. A coverage of 0 is Not Covered,
+# and these details are Not Covered with it.
+_ORTHO_DETAIL_KEYS = (
+    "ortho_age_limits",
+    "ortho_lifetime_max",
+    "ortho_ltm_remaining",
+    "ortho_deductible",
+)
 
 
 def _display_coverage(value):
@@ -1507,6 +1549,10 @@ def _display_coverage(value):
     if bare == "0":
         return "Not Covered"
     return text
+
+
+def _orthodontics_not_covered(value):
+    return _display_coverage(value) == "Not Covered"
 
 
 def _frequency_limitation_for_category(page_word_lists, category):
@@ -1742,7 +1788,8 @@ def plan_note_form_fields(page_word_lists):
     """Text fields for output-PDF rows whose frequency says to see the plan notes.
 
     Categories that are not on the output PDF are skipped. A row already filled
-    from Benefit Plan Notes does not get a text field.
+    from Benefit Plan Notes does not get a text field. A %Coverage of 0, shown
+    as Not Covered, does not get a frequency text field either.
     """
     entries = []
     seen = set()
@@ -1770,6 +1817,9 @@ def plan_note_form_fields(page_word_lists):
             continue
         field, label = target
         if field in used_fields:
+            continue
+        coverage = _coverage_percent_for_category(page_word_lists, name)
+        if _display_coverage(coverage) == "Not Covered":
             continue
         used_fields.add(field)
         entries.append({"category": name, "field": field, "label": label})
@@ -2415,6 +2465,9 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
     for key in _COVERAGE_PERCENT_KEYS:
         if found.get(key):
             found[key] = _display_coverage(found[key])
+    if _orthodontics_not_covered(found.get("orthodontics_coverage")):
+        for key in _ORTHO_DETAIL_KEYS:
+            found[key] = "Not Covered"
     found["_plan_notes"] = plan_note_form_fields(page_word_lists)
     return text, found
 
@@ -2445,6 +2498,11 @@ def fill_missing_fields(current_values, extracted_values):
         combined = f"{payer}, {phone}" if payer else phone
         filled["insurance_company_phone"] = combined
         updates["insurance_company_phone"] = combined
+    if _orthodontics_not_covered((extracted_values or {}).get("orthodontics_coverage")):
+        for key in _ORTHO_DETAIL_KEYS:
+            if filled.get(key) != "Not Covered":
+                updates[key] = "Not Covered"
+            filled[key] = "Not Covered"
     return filled, updates
 
 
@@ -2465,6 +2523,17 @@ def missing_required_fields(values):
     ]
 
 
+def missing_ev_fields(values):
+    """Labels for one-page EV inputs that are still blank."""
+    labels = dict(FORM_FIELDS + OPTIONAL_FORM_FIELDS)
+    values = values or {}
+    return [
+        labels.get(key, key)
+        for key in EV_FORM_FIELD_KEYS
+        if not str(values.get(key) or "").strip()
+    ]
+
+
 def _join_csv_parts(*parts):
     cleaned = [str(part or "").strip() for part in parts if str(part or "").strip()]
     return ", ".join(cleaned)
@@ -2478,8 +2547,12 @@ def _location_doctor_value(location, provider):
     return location or provider
 
 
-def build_output_pdf_bytes(values):
-    """Build bordered Imagen form PDF (label + value / Percentage + Limitations)."""
+def build_output_pdf_bytes(values, variant="bv"):
+    """Build bordered Imagen form PDF (label + value / Percentage + Limitations).
+
+    variant "ev" stops after Age Limit on Sealants and then adds Verified By
+    and Date Verified.
+    """
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import letter
     from reportlab.lib.styles import ParagraphStyle
@@ -2487,14 +2560,16 @@ def build_output_pdf_bytes(values):
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
     values = values or {}
+    ev = str(variant or "bv").lower() == "ev"
     buffer = io.BytesIO()
+    vertical_margin = 0.25 * inch if ev else 0.4 * inch
     doc = SimpleDocTemplate(
         buffer,
         pagesize=letter,
         leftMargin=0.45 * inch,
         rightMargin=0.45 * inch,
-        topMargin=0.4 * inch,
-        bottomMargin=0.4 * inch,
+        topMargin=vertical_margin,
+        bottomMargin=vertical_margin,
     )
 
     header_bg = colors.HexColor("#60caf3")
@@ -2546,6 +2621,10 @@ def build_output_pdf_bytes(values):
     insurance_company_phone = str(values.get("insurance_company_phone") or "").strip() or payer
 
     def v(key):
+        if key in _ORTHO_DETAIL_KEYS and _orthodontics_not_covered(
+            values.get("orthodontics_coverage")
+        ):
+            return "Not Covered"
         text = str(values.get(key) or "").strip()
         if key in DATE_FIELD_KEYS:
             return _format_mmddyyyy(text)
@@ -2799,6 +2878,12 @@ def build_output_pdf_bytes(values):
         note_text = str(note.get("value") or "").strip()
         if category and note_text:
             frequencies_rows.append([cell(category), cell(""), cell(note_text)])
+    if ev:
+        # Header, subheader, and procedure rows through Age Limit on Sealants.
+        frequencies_rows = frequencies_rows[:13]
+        frequencies_rows.append([cell("Verified By"), cell(v("verified_by")), ""])
+        frequencies_rows.append([cell("Date Verified"), cell(v("date_verified")), ""])
+        orthodontics_rows = []
     table_data = (
         personal_rows
         + benefit_rows
@@ -2814,52 +2899,64 @@ def build_output_pdf_bytes(values):
         len(personal_rows),
         len(personal_rows) + len(benefit_rows),
         frequencies_start,
-        orthodontics_start,
     ]
+    if orthodontics_rows:
+        section_header_rows.append(orthodontics_start)
     frequencies_subheader_row = frequencies_start + 1
-    # Ortho Deductible is offset 5; History header is the next row.
-    orthodontics_history_header_row = orthodontics_start + 6
-    # Within frequencies_rows: merged value cells (Percentage + Limitations)
-    frequencies_merged_value_rows = [
-        frequencies_start + 5,  # FMX/Pano Shared freq? Yes/No
-        frequencies_start + 10,  # Age Limit on Fluoride?
-        frequencies_start + 12,  # Age Limit on Sealants
-        frequencies_start + 13,  # Perm Molars only?
-        frequencies_start + 16,  # Fillings Downgrade(D2391)
-        frequencies_start + 19,  # Crowns Downgrade:
-        frequencies_start + 21,  # Paid at Prep or Seat Date?
-        frequencies_start + 25,  # Frequency of D4910 combined with D1110?
-        frequencies_start + 27,  # How many quads allowed in one day?
-    ]
-    frequencies_full_span_rows = [
-        frequencies_start + 14,  # empty spacer after Perm Molars
-        frequencies_start + 17,  # empty spacer after Downgrades
-        frequencies_start + 23,  # empty spacer after Endo D3310
-        frequencies_start + 30,  # empty spacer after D4355 FMD
-        frequencies_start + 32,  # empty spacer after D5110 Denture
-    ]
-    # Ortho / History detail rows: value spans Percentage + Limitations.
-    history_value_span_rows = [
-        orthodontics_start + 2,  # Age Limits
-        orthodontics_start + 3,  # Ortho Lifetime Max
-        orthodontics_start + 4,  # Ortho LTM Remaining
-        orthodontics_start + 5,  # Ortho Deductible
-        orthodontics_start + 7,  # Exam
-        orthodontics_start + 8,  # Prophy
-        orthodontics_start + 9,  # Bitewings
-        orthodontics_start + 10,  # Fluoride
-        orthodontics_start + 11,  # Pano/ FMX
-        orthodontics_start + 13,  # Verified By
-        orthodontics_start + 14,  # Date Verified
-    ]
+    if ev:
+        frequencies_merged_value_rows = [
+            frequencies_start + 5,  # FMX/Pano Shared freq? Yes/No
+            frequencies_start + 10,  # Age Limit on Fluoride?
+            frequencies_start + 12,  # Age Limit on Sealants
+            frequencies_start + 13,  # Verified By
+            frequencies_start + 14,  # Date Verified
+        ]
+        frequencies_full_span_rows = []
+        history_value_span_rows = []
+    else:
+        # Ortho Deductible is offset 5; History header is the next row.
+        orthodontics_history_header_row = orthodontics_start + 6
+        # Within frequencies_rows: merged value cells (Percentage + Limitations)
+        frequencies_merged_value_rows = [
+            frequencies_start + 5,  # FMX/Pano Shared freq? Yes/No
+            frequencies_start + 10,  # Age Limit on Fluoride?
+            frequencies_start + 12,  # Age Limit on Sealants
+            frequencies_start + 13,  # Perm Molars only?
+            frequencies_start + 16,  # Fillings Downgrade(D2391)
+            frequencies_start + 19,  # Crowns Downgrade:
+            frequencies_start + 21,  # Paid at Prep or Seat Date?
+            frequencies_start + 25,  # Frequency of D4910 combined with D1110?
+            frequencies_start + 27,  # How many quads allowed in one day?
+        ]
+        frequencies_full_span_rows = [
+            frequencies_start + 14,  # empty spacer after Perm Molars
+            frequencies_start + 17,  # empty spacer after Downgrades
+            frequencies_start + 23,  # empty spacer after Endo D3310
+            frequencies_start + 30,  # empty spacer after D4355 FMD
+            frequencies_start + 32,  # empty spacer after D5110 Denture
+        ]
+        # Ortho / History detail rows: value spans Percentage + Limitations.
+        history_value_span_rows = [
+            orthodontics_start + 2,  # Age Limits
+            orthodontics_start + 3,  # Ortho Lifetime Max
+            orthodontics_start + 4,  # Ortho LTM Remaining
+            orthodontics_start + 5,  # Ortho Deductible
+            orthodontics_start + 7,  # Exam
+            orthodontics_start + 8,  # Prophy
+            orthodontics_start + 9,  # Bitewings
+            orthodontics_start + 10,  # Fluoride
+            orthodontics_start + 11,  # Pano/ FMX
+            orthodontics_start + 13,  # Verified By
+            orthodontics_start + 14,  # Date Verified
+        ]
+        # Empty colored bar after Pano/FMX (club all columns, header background).
+        orthodontics_empty_bar_row = orthodontics_start + len(orthodontics_rows) - 3
     # Earlier sections + selected Frequencies rows: value spans Percentage + Limitations.
     value_span_rows = [
         idx
         for idx in range(frequencies_start)
         if idx not in section_header_rows
     ] + frequencies_merged_value_rows + history_value_span_rows
-    # Empty colored bar after Pano/FMX (club all columns, header background).
-    orthodontics_empty_bar_row = orthodontics_start + len(orthodontics_rows) - 3
 
     col_widths = [3.35 * inch, 1.05 * inch, 3.2 * inch]
     table = Table(table_data, colWidths=col_widths, hAlign="LEFT")
@@ -2890,38 +2987,43 @@ def build_output_pdf_bytes(values):
         style_commands.append(("SPAN", (0, row_idx), (last_col, row_idx)))
         style_commands.append(("TOPPADDING", (0, row_idx), (last_col, row_idx), 1))
         style_commands.append(("BOTTOMPADDING", (0, row_idx), (last_col, row_idx), 1))
+    if not ev:
+        style_commands.extend(
+            [
+                (
+                    "SPAN",
+                    (0, orthodontics_history_header_row),
+                    (last_col, orthodontics_history_header_row),
+                ),
+                (
+                    "BACKGROUND",
+                    (0, orthodontics_history_header_row),
+                    (last_col, orthodontics_history_header_row),
+                    header_bg,
+                ),
+                (
+                    "TEXTCOLOR",
+                    (0, orthodontics_history_header_row),
+                    (last_col, orthodontics_history_header_row),
+                    colors.white,
+                ),
+                (
+                    "ALIGN",
+                    (0, orthodontics_history_header_row),
+                    (last_col, orthodontics_history_header_row),
+                    "CENTER",
+                ),
+                ("SPAN", (0, orthodontics_empty_bar_row), (last_col, orthodontics_empty_bar_row)),
+                (
+                    "BACKGROUND",
+                    (0, orthodontics_empty_bar_row),
+                    (last_col, orthodontics_empty_bar_row),
+                    header_bg,
+                ),
+            ]
+        )
     style_commands.extend(
         [
-            (
-                "SPAN",
-                (0, orthodontics_history_header_row),
-                (last_col, orthodontics_history_header_row),
-            ),
-            (
-                "BACKGROUND",
-                (0, orthodontics_history_header_row),
-                (last_col, orthodontics_history_header_row),
-                header_bg,
-            ),
-            (
-                "TEXTCOLOR",
-                (0, orthodontics_history_header_row),
-                (last_col, orthodontics_history_header_row),
-                colors.white,
-            ),
-            (
-                "ALIGN",
-                (0, orthodontics_history_header_row),
-                (last_col, orthodontics_history_header_row),
-                "CENTER",
-            ),
-            ("SPAN", (0, orthodontics_empty_bar_row), (last_col, orthodontics_empty_bar_row)),
-            (
-                "BACKGROUND",
-                (0, orthodontics_empty_bar_row),
-                (last_col, orthodontics_empty_bar_row),
-                header_bg,
-            ),
             (
                 "BACKGROUND",
                 (0, frequencies_subheader_row),
@@ -3033,7 +3135,10 @@ PAGE_TEMPLATE = """
         }
         input[type="text"]:focus, input[type="date"]:focus { outline: none; border-color: #667eea; }
         input.field-invalid,
-        .date-field.field-invalid { border-color: #d32f2f; }
+        .date-field.field-invalid {
+            border: 2px solid #d32f2f;
+            box-shadow: 0 0 0 1px #d32f2f;
+        }
         .field-error {
             margin: 6px 0 0;
             color: #b71c1c;
@@ -3227,11 +3332,11 @@ PAGE_TEMPLATE = """
     {% set current = values.get(key, '') %}
     {% if key in date_fields %}
     <div class="date-field">
-        <input type="text" id="{{ key }}" name="{{ key }}" placeholder="MM/DD/YYYY" maxlength="10" inputmode="numeric" value="{{ current }}" autocomplete="off"{% if current %} readonly{% endif %}>
+        <input type="text" id="{{ key }}" name="{{ key }}" placeholder="MM/DD/YYYY" maxlength="10" inputmode="numeric" value="{{ current }}" autocomplete="off"{% if current %} readonly{% endif %}{% if key in ev_field_keys %} data-ev-field="1"{% endif %}>
         <input type="date" id="{{ key }}_picker" aria-label="Choose date" value="{{ date_input_value(current) }}"{% if current %} disabled{% endif %}>
     </div>
     {% else %}
-    <input type="text" id="{{ key }}" name="{{ key }}" placeholder="{{ placeholders.get(key, '') }}" value="{{ current }}"{% if current %} readonly{% endif %}>
+    <input type="text" id="{{ key }}" name="{{ key }}" placeholder="{{ placeholders.get(key, '') }}" value="{{ current }}"{% if current %} readonly{% endif %}{% if key in ev_field_keys %} data-ev-field="1"{% endif %}>
     {% endif %}
     {% endmacro %}
     <div class="sidebar">
@@ -3285,7 +3390,8 @@ PAGE_TEMPLATE = """
                         <div id="status" class="status" role="status"></div>
                         <div class="actions">
                             <button type="button" class="secondary" id="preview-btn">Preview</button>
-                            <button type="submit" id="process-btn" disabled>Process</button>
+                            <button type="submit" id="process-btn" disabled>Process BV form</button>
+                            <button type="button" id="process-ev-btn" disabled>Process EV Form</button>
                         </div>
                     </div>
                 </div>
@@ -3350,10 +3456,19 @@ PAGE_TEMPLATE = """
             previewLoader.setAttribute('aria-hidden', active ? 'false' : 'true');
             const button = document.getElementById('preview-btn');
             if (button) button.disabled = active;
+            updateProcessButton();
         }
 
-        function textFieldsAreFilled() {
-            const fields = form.querySelectorAll('input[type="text"]');
+        const EV_PLAN_NOTE_FIELDS = {{ ev_plan_note_fields|tojson }};
+        let validationScope = 'bv';
+
+        function fieldsForScope(scope) {
+            if (scope === 'ev') return form.querySelectorAll('input[type="text"][data-ev-field]');
+            return form.querySelectorAll('input[type="text"]');
+        }
+
+        function textFieldsAreFilled(scope) {
+            const fields = fieldsForScope(scope || 'bv');
             if (!fields.length) return false;
             return Array.prototype.every.call(fields, function (input) {
                 return String(input.value || '').trim() !== '';
@@ -3361,17 +3476,22 @@ PAGE_TEMPLATE = """
         }
 
         function updateProcessButton() {
-            const button = document.getElementById('process-btn');
-            if (button) button.disabled = !textFieldsAreFilled();
-            if (fieldValidationOn) showFieldValidation();
+            const loading = previewLoader && previewLoader.classList.contains('open');
+            const bvButton = document.getElementById('process-btn');
+            const evButton = document.getElementById('process-ev-btn');
+            if (bvButton) bvButton.disabled = loading || !textFieldsAreFilled('bv');
+            if (evButton) evButton.disabled = loading || !textFieldsAreFilled('ev');
+            if (fieldValidationOn) showFieldValidation(validationScope);
         }
 
         let fieldValidationOn = false;
 
-        function showFieldValidation() {
+        function showFieldValidation(scope) {
+            const active = scope || validationScope || 'bv';
             let firstInvalid = null;
             form.querySelectorAll('input[type="text"]').forEach(function (input) {
-                const empty = String(input.value || '').trim() === '';
+                const inScope = active !== 'ev' || input.hasAttribute('data-ev-field');
+                const empty = inScope && String(input.value || '').trim() === '';
                 const group = input.closest('.form-group');
                 const dateWrap = input.closest('.date-field');
                 input.classList.toggle('field-invalid', empty && !dateWrap);
@@ -3689,6 +3809,9 @@ PAGE_TEMPLATE = """
                 input.name = note.field;
                 input.placeholder = 'Enter plan notes';
                 input.value = kept[note.field] || '';
+                if (EV_PLAN_NOTE_FIELDS.indexOf(note.field) !== -1) {
+                    input.setAttribute('data-ev-field', '1');
+                }
                 group.appendChild(label);
                 group.appendChild(input);
                 host.appendChild(group);
@@ -3708,39 +3831,60 @@ PAGE_TEMPLATE = """
             }
         });
 
-        form.addEventListener('submit', async function (event) {
-            event.preventDefault();
-            if (!textFieldsAreFilled()) {
-                updateProcessButton();
+        function rejectIncomplete(scope) {
+            validationScope = scope || 'bv';
+            fieldValidationOn = true;
+            updateProcessButton();
+            const firstInvalid = showFieldValidation(validationScope);
+            if (firstInvalid) {
+                firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+            showStatus(
+                validationScope === 'ev'
+                    ? 'Fill every field on the EV form before processing.'
+                    : 'Fill every text field before processing.',
+                'error'
+            );
+        }
+
+        async function processForm(url, downloadName, loadingMessage, scope) {
+            validationScope = scope || 'bv';
+            if (!textFieldsAreFilled(validationScope)) {
+                rejectIncomplete(validationScope);
                 return;
             }
-            const filled = await fillFromUploadedPdf();
-            if (!filled.ok) return;
-            if (!textFieldsAreFilled()) {
-                fieldValidationOn = true;
-                updateProcessButton();
-                const firstInvalid = showFieldValidation();
-                if (firstInvalid) {
-                    firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                }
-                showStatus('Fill every text field before processing.', 'error');
-                return;
-            }
-            showStatus('Creating PDF…', 'info');
+            setPreviewLoading(true, loadingMessage);
             try {
-                const blob = await requestPdf('/imagen-row/process');
-                const url = URL.createObjectURL(blob);
+                const filled = await fillFromUploadedPdf();
+                if (!filled.ok) return;
+                if (!textFieldsAreFilled(validationScope)) {
+                    rejectIncomplete(validationScope);
+                    return;
+                }
+                showStatus('Creating PDF…', 'info');
+                const blob = await requestPdf(url);
+                const objectUrl = URL.createObjectURL(blob);
                 const link = document.createElement('a');
-                link.href = url;
-                link.download = 'imagen-row.pdf';
+                link.href = objectUrl;
+                link.download = downloadName;
                 document.body.appendChild(link);
                 link.click();
                 link.remove();
-                URL.revokeObjectURL(url);
+                URL.revokeObjectURL(objectUrl);
                 showStatus('PDF downloaded.', 'success');
             } catch (err) {
                 showStatus(err.message || 'Process failed.', 'error');
+            } finally {
+                setPreviewLoading(false);
             }
+        }
+
+        form.addEventListener('submit', function (event) {
+            event.preventDefault();
+            processForm('/imagen-row/process', 'imagen-row.pdf', 'Processing BV form…', 'bv');
+        });
+        document.getElementById('process-ev-btn').addEventListener('click', function () {
+            processForm('/imagen-row/process-ev', 'imagen-row-ev.pdf', 'Processing EV form…', 'ev');
         });
 
         updateProcessButton();
@@ -3761,6 +3905,8 @@ def render_page(values, error=""):
         optional_sections=OPTIONAL_FIELD_SECTIONS,
         pdf_only_fields=PDF_ONLY_FIELDS,
         date_fields=DATE_FIELD_KEYS,
+        ev_field_keys=EV_FORM_FIELD_KEYS,
+        ev_plan_note_fields=list(EV_PLAN_NOTE_FIELD_KEYS),
         placeholders={},
         date_input_value=_to_date_input_value,
         values=values or {},
