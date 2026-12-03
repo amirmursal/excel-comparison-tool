@@ -308,8 +308,24 @@ def has_form_query(args):
     return any(str(args.get(key) or "").strip() for key in FORM_FIELD_KEYS)
 
 
+# A PDF name cannot keep these. A payer slash is often stored as a colon, or dropped.
+_PDF_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|]')
+
+
 def _pdf_name_part(value):
-    return re.sub(r"\s+", " ", str(value or "").strip()).casefold()
+    text = _PDF_FILENAME_CHARS.sub("", str(value or ""))
+    return re.sub(r"\s+", " ", text.strip()).casefold()
+
+
+def _pdf_stem_matches(stem, patient, payer):
+    """Patient at the start, payer at the end. Extra words and a missing hyphen are ok."""
+    if not stem.startswith(patient):
+        return False
+    rest = stem[len(patient):]
+    if rest[:1] not in {"", " ", "-"}:
+        return False
+    rest = rest.lstrip(" -")
+    return rest == payer or rest.endswith(" " + payer)
 
 
 def upload_pdf_name_error(filename, patient_name, pms_payer):
@@ -322,13 +338,12 @@ def upload_pdf_name_error(filename, patient_name, pms_payer):
             "Patient Name and (PMS) Payer are required to check the file."
         )
     expected = f"{str(patient_name).strip()} - {str(pms_payer).strip()}.pdf"
-    base = os.path.basename(str(filename or "").strip())
+    # Do not split on "/": that character can belong to the payer, not a folder.
+    base = str(filename or "").strip()
     if base.lower().endswith(".pdf"):
         base = base[:-4]
     stem = _pdf_name_part(base)
-    # Spaces on either side of the separating hyphen are optional.
-    pattern = rf"^{re.escape(patient)}\s*-\s*{re.escape(payer)}$"
-    if re.fullmatch(pattern, stem):
+    if _pdf_stem_matches(stem, patient, payer):
         return ""
     return (
         "This PDF does not match the patient on this link. "
@@ -3623,7 +3638,7 @@ PAGE_TEMPLATE = """
 
         function uploadPdfNameError(filename, patientName, payer) {
             const part = function (value) {
-                return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+                return String(value || '').replace(/[\\\\/:*?"<>|]/g, '').trim().replace(/\s+/g, ' ').toLowerCase();
             };
             const patient = part(patientName);
             const payerPart = part(payer);
@@ -3632,22 +3647,16 @@ PAGE_TEMPLATE = """
                 return 'Open the patient link before uploading a PDF. Patient Name and (PMS) Payer are required to check the file.';
             }
             let base = String(filename || '').trim();
-            const slash = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\\\'));
-            if (slash >= 0) base = base.slice(slash + 1);
             if (base.toLowerCase().endsWith('.pdf')) base = base.slice(0, -4);
             const stem = part(base);
+            const mismatch = 'This PDF does not match the patient on this link. Upload ' + expected + '.';
+            if (stem.slice(0, patient.length) !== patient) return mismatch;
             let rest = stem.slice(patient.length);
-            if (stem.slice(0, patient.length) !== patient) {
-                return 'This PDF does not match the patient on this link. Upload ' + expected + '.';
-            }
-            if (rest.charAt(0) === ' ') rest = rest.slice(1);
-            if (rest.charAt(0) !== '-') {
-                return 'This PDF does not match the patient on this link. Upload ' + expected + '.';
-            }
-            rest = rest.slice(1);
-            if (rest.charAt(0) === ' ') rest = rest.slice(1);
-            if (rest === payerPart) return '';
-            return 'This PDF does not match the patient on this link. Upload ' + expected + '.';
+            const boundary = rest.charAt(0);
+            if (boundary && boundary !== ' ' && boundary !== '-') return mismatch;
+            while (rest.charAt(0) === ' ' || rest.charAt(0) === '-') rest = rest.slice(1);
+            if (rest === payerPart || rest.slice(-(payerPart.length + 1)) === ' ' + payerPart) return '';
+            return mismatch;
         }
 
         async function fillFromUploadedPdf() {
