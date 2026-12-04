@@ -1125,7 +1125,8 @@ def _is_coverage_noise_row(row):
 def _coverage_table_rows(page_word_lists):
     """One record per Coverage category, including wrapped name and frequency lines.
 
-    Waived can sit on the line under Category when Pre-Auth Required is present.
+    Pre-Auth Required is optional. When that column is present, Waived sits on
+    the next line. When it is absent, Waived stays on the Category line.
     A wrapped name such as Dentures/Partials stays on that category.
     """
     collecting = False
@@ -1206,8 +1207,8 @@ def _coverage_table_rows(page_word_lists):
                 and "limitation" in tokens
                 and "waived" not in tokens
             )
-            code_header = (
-                "code" in tokens and "frequency" in tokens and "waived" in tokens
+            code_header = "code" in tokens and "frequency" in tokens and (
+                "waived" in tokens or "ded" in tokens
             )
             if section_end or code_header or _is_coverage_noise_row(row):
                 close_current()
@@ -1306,15 +1307,17 @@ def _procedure_code_frequency(page_word_lists, code):
     for words in page_word_lists or []:
         for row in _cluster_word_rows(words):
             tokens = {_word_token(word) for word in row}
-            is_table_header = "waived" in tokens and (
+            is_table_header = ("waived" in tokens or "ded" in tokens) and (
                 "category" in tokens or ("code" in tokens and "frequency" in tokens)
             )
             if is_table_header:
                 collecting = True
                 ded = next((word for word in row if _word_token(word) == "ded"), None)
-                anchor = ded or next(
-                    word for word in row if _word_token(word) == "waived"
+                waived_word = next(
+                    (word for word in row if _word_token(word) == "waived"),
+                    None,
                 )
+                anchor = ded or waived_word
                 waived_x0 = float(anchor.get("x0", 0))
                 frequency = next(
                     (word for word in row if _word_token(word) == "frequency"),
@@ -1372,15 +1375,17 @@ def _procedure_code_coverage(page_word_lists, code):
     for words in page_word_lists or []:
         for row in _cluster_word_rows(words):
             tokens = {_word_token(word) for word in row}
-            is_table_header = "waived" in tokens and (
+            is_table_header = ("waived" in tokens or "ded" in tokens) and (
                 "category" in tokens or ("code" in tokens and "frequency" in tokens)
             )
             if is_table_header:
                 collecting = True
                 ded = next((word for word in row if _word_token(word) == "ded"), None)
-                anchor = ded or next(
-                    word for word in row if _word_token(word) == "waived"
+                waived_word = next(
+                    (word for word in row if _word_token(word) == "waived"),
+                    None,
                 )
+                anchor = ded or waived_word
                 waived_x0 = float(anchor.get("x0", 0))
                 coverage = next(
                     (word for word in row if "coverage" in _word_token(word)),
