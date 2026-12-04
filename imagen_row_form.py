@@ -332,6 +332,10 @@ def upload_pdf_name_error(filename, patient_name, pms_payer):
     """Error when the upload name is not '<Patient Name> - <(PMS) Payer>.pdf'."""
     patient = _pdf_name_part(patient_name)
     payer = _pdf_name_part(pms_payer)
+    # The static blank form has neither value. Any PDF can be uploaded there.
+    # A patient link fills both, and that file name must match.
+    if not patient and not payer:
+        return ""
     if not patient or not payer:
         return (
             "Open the patient link before uploading a PDF. "
@@ -349,6 +353,16 @@ def upload_pdf_name_error(filename, patient_name, pms_payer):
         "This PDF does not match the patient on this link. "
         f"Upload {expected}."
     )
+
+
+def output_pdf_download_name(values, variant="bv"):
+    """Per-patient download name so two users do not save the same file."""
+    patient = _PDF_FILENAME_CHARS.sub("", str((values or {}).get("patient_name") or ""))
+    patient = re.sub(r"\s+", " ", patient).strip()
+    ev = str(variant or "bv").lower() == "ev"
+    if patient:
+        return f"{patient} - {'EV' if ev else 'BV'}.pdf"
+    return "imagen-row-ev.pdf" if ev else "imagen-row.pdf"
 
 
 def values_from_query(args):
@@ -2974,7 +2988,7 @@ PAGE_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Imagen Row Form</title>
+    <title>{% if blank_form %}Blank Imagen Row Form{% else %}Imagen Row Form{% endif %}</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -3262,13 +3276,17 @@ PAGE_TEMPLATE = """
         </div>
         <div class="menu-group-header">Imagen Allocation Automation</div>
         <div class="menu-item" onclick="window.location.href='/comparison'">Comparison Tool</div>
-        <div class="menu-item active">Imagen Row Form</div>
+        <div class="menu-item {% if not blank_form %}active{% endif %}" onclick="window.location.href='/imagen-row'">Imagen Row Form</div>
+        <div class="menu-item {% if blank_form %}active{% endif %}" onclick="window.location.href='/blank-imagen-row'">Blank Imagen Row Form</div>
     </div>
     <div class="main-content">
         <div class="section">
-            <h2>Imagen Row Form</h2>
+            <h2>{% if blank_form %}Blank Imagen Row Form{% else %}Imagen Row Form{% endif %}</h2>
             <p class="hint">Values from the allocation Link fill in automatically. Upload a PDF to fill matching fields. A text field is added only when an output-PDF row says “Other - See plan notes” and that note is not already in the PDF. Preview fills the other matching fields and opens the PDF.</p>
             <form id="imagen-row-form">
+                {% if blank_form %}
+                <input type="hidden" id="blank_form" name="blank_form" value="1">
+                {% endif %}
                 <div class="form-toolbar">
                     <button type="button" class="secondary" id="edit-filled-btn">Edit filled fields</button>
                 </div>
@@ -3544,6 +3562,7 @@ PAGE_TEMPLATE = """
             const patient = part(patientName);
             const payerPart = part(payer);
             const expected = String(patientName || '').trim() + ' - ' + String(payer || '').trim() + '.pdf';
+            if (!patient && !payerPart) return '';
             if (!patient || !payerPart) {
                 return 'Open the patient link before uploading a PDF. Patient Name and (PMS) Payer are required to check the file.';
             }
@@ -3610,15 +3629,17 @@ PAGE_TEMPLATE = """
                 return;
             }
             const selected = pdfInput.files[0];
-            const nameError = uploadPdfNameError(
-                selected.name,
-                document.getElementById('patient_name').value,
-                document.getElementById('pms_payer').value
-            );
-            if (nameError) {
-                pdfInput.value = '';
-                showStatus(nameError, 'error');
-                return;
+            if (!document.getElementById('blank_form')) {
+                const nameError = uploadPdfNameError(
+                    selected.name,
+                    document.getElementById('patient_name').value,
+                    document.getElementById('pms_payer').value
+                );
+                if (nameError) {
+                    pdfInput.value = '';
+                    showStatus(nameError, 'error');
+                    return;
+                }
             }
             setPreviewLoading(true, 'Filling details…');
             try {
@@ -3757,6 +3778,15 @@ PAGE_TEMPLATE = """
             );
         }
 
+        function outputPdfName(variant) {
+            var patient = String(document.getElementById('patient_name').value || '')
+                .replace(/[\\\\/:*?"<>|]/g, '')
+                .replace(/\\s+/g, ' ')
+                .trim();
+            if (patient) return patient + (variant === 'ev' ? ' - EV.pdf' : ' - BV.pdf');
+            return variant === 'ev' ? 'imagen-row-ev.pdf' : 'imagen-row.pdf';
+        }
+
         async function processForm(url, downloadName, loadingMessage, scope) {
             validationScope = scope || 'bv';
             if (!textFieldsAreFilled(validationScope)) {
@@ -3791,10 +3821,10 @@ PAGE_TEMPLATE = """
 
         form.addEventListener('submit', function (event) {
             event.preventDefault();
-            processForm('/imagen-row/process', 'imagen-row.pdf', 'Processing BV form…', 'bv');
+            processForm('/imagen-row/process', outputPdfName('bv'), 'Processing BV form…', 'bv');
         });
         document.getElementById('process-ev-btn').addEventListener('click', function () {
-            processForm('/imagen-row/process-ev', 'imagen-row-ev.pdf', 'Processing EV form…', 'ev');
+            processForm('/imagen-row/process-ev', outputPdfName('ev'), 'Processing EV form…', 'ev');
         });
 
         updateProcessButton();
@@ -3806,7 +3836,7 @@ PAGE_TEMPLATE = """
 """
 
 
-def render_page(values, error=""):
+def render_page(values, error="", blank_form=False):
     from flask import render_template_string
 
     return render_template_string(
@@ -3820,5 +3850,6 @@ def render_page(values, error=""):
         placeholders={},
         date_input_value=_to_date_input_value,
         values=values or {},
+        blank_form=bool(blank_form),
         error=error or "",
     )

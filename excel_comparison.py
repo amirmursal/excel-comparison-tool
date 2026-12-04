@@ -1869,6 +1869,9 @@ HTML_TEMPLATE = """
                 <div class="menu-item" onclick="window.location.href='/imagen-row'">
                     <span>Imagen Row Form</span>
                 </div>
+                <div class="menu-item" onclick="window.location.href='/blank-imagen-row'">
+                    <span>Blank Imagen Row Form</span>
+                </div>
 
                 <div class="menu-group-header">General Automation</div>
                 <div class="menu-item {% if active_tab == 'general' %}active{% endif %}" onclick="switchTab('general')">
@@ -7317,6 +7320,11 @@ def imagen_row_page():
     return imagen_row_form.render_page(imagen_row_form.values_from_query(request.args))
 
 
+@app.route("/blank-imagen-row")
+def blank_imagen_row_page():
+    return imagen_row_form.render_page({}, blank_form=True)
+
+
 @app.route("/imagen-row/extract-pdf", methods=["POST"])
 def imagen_row_extract_pdf():
     pdf = request.files.get("pdf")
@@ -7326,13 +7334,14 @@ def imagen_row_extract_pdf():
     if not filename.endswith(".pdf"):
         return jsonify({"error": "Please upload a PDF"}), 400
     current = imagen_row_form.values_from_form(request.form)
-    name_error = imagen_row_form.upload_pdf_name_error(
-        pdf.filename,
-        current.get("patient_name"),
-        current.get("pms_payer"),
-    )
-    if name_error:
-        return jsonify({"error": name_error}), 400
+    if not str(request.form.get("blank_form") or "").strip():
+        name_error = imagen_row_form.upload_pdf_name_error(
+            pdf.filename,
+            current.get("patient_name"),
+            current.get("pms_payer"),
+        )
+        if name_error:
+            return jsonify({"error": name_error}), 400
     try:
         text, extracted = imagen_row_form.extract_fields_from_pdf_bytes(pdf.read())
     except Exception as exc:
@@ -7370,7 +7379,7 @@ def _imagen_row_pdf_response(as_attachment, variant="bv"):
             400,
         )
     pdf_bytes = imagen_row_form.build_output_pdf_bytes(values, variant=variant)
-    download_name = "imagen-row-ev.pdf" if variant == "ev" else "imagen-row.pdf"
+    download_name = imagen_row_form.output_pdf_download_name(values, variant)
     return send_file(
         io.BytesIO(pdf_bytes),
         mimetype="application/pdf",
