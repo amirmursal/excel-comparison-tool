@@ -1577,6 +1577,15 @@ _PREP_OR_SEAT_NOTE_RE = re.compile(
     r"^paid\s+on\s+prep\s+or\s+seat\s+date\s*\?\s*:?\s*(.*)$",
     re.IGNORECASE,
 )
+# "D7953: ...", "D7953 Bone Graft: ...", or "D7953 - ..."
+_BONE_GRAFT_NOTE_RE = re.compile(
+    r"^d7953\b[^:\n]*:\s*(.*)$",
+    re.IGNORECASE,
+)
+_BONE_GRAFT_NOTE_DASH_RE = re.compile(
+    r"^d7953\b\s*[-–—]\s*(.*)$",
+    re.IGNORECASE,
+)
 
 
 def _is_note_continuation(text):
@@ -1717,6 +1726,14 @@ def _prep_or_seat_note(page_word_lists):
     return _benefit_plan_note(page_word_lists, _PREP_OR_SEAT_NOTE_RE)
 
 
+def _bone_graft_note(page_word_lists):
+    """Note text for a Benefit Plan Notes line that starts with D7953."""
+    noted = _benefit_plan_note(page_word_lists, _BONE_GRAFT_NOTE_RE)
+    if noted:
+        return noted
+    return _benefit_plan_note(page_word_lists, _BONE_GRAFT_NOTE_DASH_RE)
+
+
 def _plan_note_categories(page_word_lists):
     """Categories whose Frequency Limitation is exactly "Other - See plan notes"."""
     return [
@@ -1766,7 +1783,11 @@ def plan_note_form_fields(page_word_lists):
         used_fields.add(field)
         entries.append({"category": name, "field": field, "label": label})
     graft_frequency = _procedure_code_frequency(page_word_lists, "D7953")
-    if graft_frequency is not None and not _limitation_text_for_form(graft_frequency):
+    if (
+        not _bone_graft_note(page_word_lists)
+        and graft_frequency is not None
+        and not _limitation_text_for_form(graft_frequency)
+    ):
         if "bone_graft_d7953_limitations" not in used_fields:
             entries.append(
                 {
@@ -2228,14 +2249,15 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
             found["surgical_extraction_d7210_limitations"] = (
                 surgical_extraction_limit
             )
+    graft_note = _bone_graft_note(page_word_lists)
     graft_frequency = _procedure_code_frequency(page_word_lists, "D7953")
-    if (
-        graft_frequency
-        and not found.get("bone_graft_d7953_limitations")
-    ):
-        graft_limit = _limitation_text_for_form(graft_frequency)
-        if graft_limit:
-            found["bone_graft_d7953_limitations"] = graft_limit
+    if not found.get("bone_graft_d7953_limitations"):
+        if graft_note:
+            found["bone_graft_d7953_limitations"] = graft_note
+        elif graft_frequency:
+            graft_limit = _limitation_text_for_form(graft_frequency)
+            if graft_limit:
+                found["bone_graft_d7953_limitations"] = graft_limit
     graft_coverage = _procedure_code_coverage(page_word_lists, "D7953")
     if graft_coverage and not found.get("bone_graft_d7953"):
         found["bone_graft_d7953"] = graft_coverage
