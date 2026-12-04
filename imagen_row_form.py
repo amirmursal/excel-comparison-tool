@@ -2988,7 +2988,7 @@ PAGE_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% if blank_form %}Blank Imagen Row Form{% else %}Imagen Row Form{% endif %}</title>
+    <title>Imagen Row Form</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -3276,17 +3276,13 @@ PAGE_TEMPLATE = """
         </div>
         <div class="menu-group-header">Imagen Allocation Automation</div>
         <div class="menu-item" onclick="window.location.href='/comparison'">Comparison Tool</div>
-        <div class="menu-item {% if not blank_form %}active{% endif %}" onclick="window.location.href='/imagen-row'">Imagen Row Form</div>
-        <div class="menu-item {% if blank_form %}active{% endif %}" onclick="window.location.href='/blank-imagen-row'">Blank Imagen Row Form</div>
+        <div class="menu-item active">Imagen Row Form</div>
     </div>
     <div class="main-content">
         <div class="section">
-            <h2>{% if blank_form %}Blank Imagen Row Form{% else %}Imagen Row Form{% endif %}</h2>
+            <h2>Imagen Row Form</h2>
             <p class="hint">Values from the allocation Link fill in automatically. Upload a PDF to fill matching fields. A text field is added only when an output-PDF row says “Other - See plan notes” and that note is not already in the PDF. Preview fills the other matching fields and opens the PDF.</p>
             <form id="imagen-row-form">
-                {% if blank_form %}
-                <input type="hidden" id="blank_form" name="blank_form" value="1">
-                {% endif %}
                 <div class="form-toolbar">
                     <button type="button" class="secondary" id="edit-filled-btn">Edit filled fields</button>
                 </div>
@@ -3629,17 +3625,15 @@ PAGE_TEMPLATE = """
                 return;
             }
             const selected = pdfInput.files[0];
-            if (!document.getElementById('blank_form')) {
-                const nameError = uploadPdfNameError(
-                    selected.name,
-                    document.getElementById('patient_name').value,
-                    document.getElementById('pms_payer').value
-                );
-                if (nameError) {
-                    pdfInput.value = '';
-                    showStatus(nameError, 'error');
-                    return;
-                }
+            const nameError = uploadPdfNameError(
+                selected.name,
+                document.getElementById('patient_name').value,
+                document.getElementById('pms_payer').value
+            );
+            if (nameError) {
+                pdfInput.value = '';
+                showStatus(nameError, 'error');
+                return;
             }
             setPreviewLoading(true, 'Filling details…');
             try {
@@ -3836,7 +3830,7 @@ PAGE_TEMPLATE = """
 """
 
 
-def render_page(values, error="", blank_form=False):
+def render_page(values, error=""):
     from flask import render_template_string
 
     return render_template_string(
@@ -3850,6 +3844,5 @@ def render_page(values, error="", blank_form=False):
         placeholders={},
         date_input_value=_to_date_input_value,
         values=values or {},
-        blank_form=bool(blank_form),
         error=error or "",
     )
