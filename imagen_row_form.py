@@ -1449,11 +1449,11 @@ def _age_limitation_max_for_category(page_word_lists, category):
     return ""
 
 
-def _display_age_limit(value):
-    """A max age of 0 means there is no age limit."""
+def _display_age_limit(value, zero_label="No Age Limit"):
+    """A max age of 0 is replaced. Fluoride and sealants use Not Covered."""
     text = _clean_extracted(value)
     if text == "0":
-        return "No Age Limit"
+        return zero_label
     return text
 
 
@@ -2071,13 +2071,17 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
             page_word_lists, "Preventive: Fluoride"
         )
         if age_limit_fluoride:
-            found["age_limit_fluoride"] = _display_age_limit(age_limit_fluoride)
+            found["age_limit_fluoride"] = _display_age_limit(
+                age_limit_fluoride, "Not Covered"
+            )
     if not found.get("age_limit_sealants"):
         age_limit_sealants = _age_limitation_max_for_category(
             page_word_lists, "Preventive: Sealant"
         )
         if age_limit_sealants:
-            found["age_limit_sealants"] = _display_age_limit(age_limit_sealants)
+            found["age_limit_sealants"] = _display_age_limit(
+                age_limit_sealants, "Not Covered"
+            )
     if not found.get("prophy_limitations"):
         prophy_limit = _limitation_text_for_form(
             _frequency_limitation_for_category(page_word_lists, "Preventive")
@@ -2558,7 +2562,9 @@ def build_output_pdf_bytes(values, variant="bv"):
         text = str(values.get(key) or "").strip()
         if key in DATE_FIELD_KEYS:
             return _format_mmddyyyy(text)
-        if key in ("age_limit_fluoride", "age_limit_sealants", "ortho_age_limits"):
+        if key in ("age_limit_fluoride", "age_limit_sealants"):
+            return _display_age_limit(text, "Not Covered")
+        if key == "ortho_age_limits":
             return _display_age_limit(text)
         if key in _COVERAGE_PERCENT_KEYS:
             return _display_coverage(text)
