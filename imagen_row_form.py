@@ -1016,57 +1016,11 @@ _PROCEDURE_CODE_ROW = re.compile(r"^(?:\*\s*)?D\d{4}\b", re.IGNORECASE)
 
 def _deductible_applies_categories(page_word_lists):
     """Category names on Coverage rows whose Ded. Waived value is NO."""
-    collecting = False
-    waived_x0 = None
-    categories = []
-    for words in page_word_lists or []:
-        for row in _cluster_word_rows(words):
-            tokens = {_word_token(word) for word in row}
-            if "category" in tokens and "waived" in tokens:
-                collecting = True
-                ded = next(
-                    (word for word in row if _word_token(word) == "ded"),
-                    None,
-                )
-                anchor = ded or next(
-                    word for word in row if _word_token(word) == "waived"
-                )
-                waived_x0 = float(anchor.get("x0", 0))
-                continue
-            if not collecting or waived_x0 is None:
-                continue
-            # The Code table header also says Frequency and Limitation.
-            # The section break under it does not have a Waived column.
-            if (
-                "frequency" in tokens
-                and "limitation" in tokens
-                and "waived" not in tokens
-            ):
-                return ", ".join(categories)
-            flags = [
-                word
-                for word in row
-                if _word_token(word) in {"yes", "no"}
-                and waived_x0 - 4 <= float(word.get("x0", 0)) <= waived_x0 + 30
-            ]
-            if not flags:
-                continue
-            flags.sort(key=lambda word: float(word.get("x0", 0)))
-            if _word_token(flags[0]) != "no":
-                continue
-            category_words = [
-                word
-                for word in row
-                if float(word.get("x0", 0)) < waived_x0 - 6
-            ]
-            category_words.sort(key=lambda word: float(word.get("x0", 0)))
-            name = _clean_extracted(
-                " ".join(str(word.get("text") or "").strip() for word in category_words)
-            )
-            if not name or _PROCEDURE_CODE_ROW.match(name):
-                continue
-            categories.append(name)
-    return ", ".join(categories)
+    return ", ".join(
+        row["name"]
+        for row in _coverage_table_rows(page_word_lists)
+        if row["waived"] == "no"
+    )
 
 
 def _coverage_percent_for_category(page_word_lists, category):
@@ -1074,69 +1028,9 @@ def _coverage_percent_for_category(page_word_lists, category):
     target = str(category or "").strip().lower()
     if not target:
         return ""
-    collecting = False
-    waived_x0 = None
-    coverage_x0 = None
-    coverage_x1 = None
-    for words in page_word_lists or []:
-        for row in _cluster_word_rows(words):
-            tokens = {_word_token(word) for word in row}
-            if "category" in tokens and "waived" in tokens:
-                collecting = True
-                ded = next((word for word in row if _word_token(word) == "ded"), None)
-                anchor = ded or next(
-                    word for word in row if _word_token(word) == "waived"
-                )
-                waived_x0 = float(anchor.get("x0", 0))
-                coverage = next(
-                    (word for word in row if "coverage" in _word_token(word)),
-                    None,
-                )
-                frequency = next(
-                    (word for word in row if _word_token(word) == "frequency"),
-                    None,
-                )
-                if coverage is not None:
-                    coverage_x0 = float(coverage.get("x0", 0))
-                if frequency is not None:
-                    coverage_x1 = float(frequency.get("x0", 0))
-                continue
-            if not collecting or waived_x0 is None or coverage_x0 is None:
-                continue
-            if (
-                "frequency" in tokens
-                and "limitation" in tokens
-                and "waived" not in tokens
-            ):
-                return ""
-            flags = [
-                word
-                for word in row
-                if _word_token(word) in {"yes", "no"}
-                and waived_x0 - 4 <= float(word.get("x0", 0)) <= waived_x0 + 30
-            ]
-            if not flags:
-                continue
-            category_words = [
-                word
-                for word in row
-                if float(word.get("x0", 0)) < waived_x0 - 6
-            ]
-            category_words.sort(key=lambda word: float(word.get("x0", 0)))
-            name = _clean_extracted(
-                " ".join(str(word.get("text") or "").strip() for word in category_words)
-            )
-            if name.lower() != target:
-                continue
-            right_edge = coverage_x1 if coverage_x1 is not None else coverage_x0 + 50
-            amounts = [
-                word
-                for word in row
-                if coverage_x0 - 8 <= float(word.get("x0", 0)) < right_edge - 2
-            ]
-            amounts.sort(key=lambda word: float(word.get("x0", 0)))
-            if amounts:
-                return _clean_extracted(str(amounts[0].get("text") or ""))
+    for row in _coverage_table_rows(page_word_lists):
+        if row["name"].lower() == target and row["coverage"]:
+            return row["coverage"]
     return ""
 
 
@@ -1186,6 +1080,7 @@ def _row_category_name(row, waived_x0):
         word
         for word in row
         if float(word.get("x0", 0)) < waived_x0 - 6
+        and _word_token(word) not in {"yes", "no"}
     ]
     category_words.sort(key=lambda word: float(word.get("x0", 0)))
     return _clean_extracted(
@@ -1198,33 +1093,9 @@ def _deductible_waived_for_category(page_word_lists, category):
     target = str(category or "").strip().lower()
     if not target:
         return ""
-    collecting = False
-    waived_x0 = None
-    for words in page_word_lists or []:
-        for row in _cluster_word_rows(words):
-            tokens = {_word_token(word) for word in row}
-            if "category" in tokens and "waived" in tokens:
-                collecting = True
-                ded = next((word for word in row if _word_token(word) == "ded"), None)
-                anchor = ded or next(
-                    word for word in row if _word_token(word) == "waived"
-                )
-                waived_x0 = float(anchor.get("x0", 0))
-                continue
-            if not collecting or waived_x0 is None:
-                continue
-            if (
-                "frequency" in tokens
-                and "limitation" in tokens
-                and "waived" not in tokens
-            ):
-                return ""
-            flag = _row_waived_flag(row, waived_x0)
-            if not flag:
-                continue
-            if _row_category_name(row, waived_x0).lower() != target:
-                continue
-            return flag
+    for row in _coverage_table_rows(page_word_lists):
+        if row["name"].lower() == target:
+            return row["waived"]
     return ""
 
 
@@ -1244,59 +1115,101 @@ def _is_coverage_footer_row(row):
     return bool(re.search(r"\(c\)|©", blob))
 
 
-def _coverage_frequencies(page_word_lists):
-    """(category, Frequency Limitation text) for each Coverage category row."""
+def _is_coverage_noise_row(row):
+    """Page footer lines that sit between coverage rows and are not data."""
+    if _is_coverage_footer_row(row):
+        return True
+    return "insurance plan" in _joined_row_text(row).lower()
+
+
+def _coverage_table_rows(page_word_lists):
+    """One record per Coverage category, including wrapped name and frequency lines.
+
+    Waived can sit on the line under Category when Pre-Auth Required is present.
+    A wrapped name such as Dentures/Partials stays on that category.
+    """
     collecting = False
     waived_x0 = None
     frequency_x0 = None
     frequency_x1 = None
-    current_name = None
-    parts = []
+    coverage_x0 = None
+    coverage_x1 = None
+    age_x0 = None
+    age_x1 = None
+    waiting_x0 = None
+    current = None
     found = []
 
-    def close_current():
-        nonlocal current_name, parts
-        if not current_name:
+    def finish(record):
+        name = _clean_extracted(record["name"])
+        if not name or _PROCEDURE_CODE_ROW.match(name):
             return
-        found.append((current_name, _clean_extracted(" ".join(parts))))
-        current_name = None
-        parts = []
+        found.append(
+            {
+                "name": name,
+                "coverage": _clean_extracted(record["coverage"]),
+                "frequency": _clean_extracted(" ".join(record["frequency_parts"])),
+                "waived": record["waived"],
+                "age_max": _clean_extracted(record["age_max"]),
+                "waiting": record["waiting"],
+            }
+        )
+
+    def close_current():
+        nonlocal current
+        if current:
+            finish(current)
+        current = None
 
     for words in page_word_lists or []:
         for row in _cluster_word_rows(words):
             tokens = {_word_token(word) for word in row}
-            if "category" in tokens and "waived" in tokens:
+            if "category" in tokens and ("waived" in tokens or "ded" in tokens):
+                close_current()
                 collecting = True
                 ded = next((word for word in row if _word_token(word) == "ded"), None)
-                anchor = ded or next(
-                    word for word in row if _word_token(word) == "waived"
+                waived_word = next(
+                    (word for word in row if _word_token(word) == "waived"),
+                    None,
                 )
+                anchor = ded or waived_word
                 waived_x0 = float(anchor.get("x0", 0))
+                coverage = next(
+                    (word for word in row if "coverage" in _word_token(word)),
+                    None,
+                )
                 frequency = next(
                     (word for word in row if _word_token(word) == "frequency"),
                     None,
                 )
                 ages = [word for word in row if _word_token(word) == "age"]
-                if frequency is not None:
-                    frequency_x0 = float(frequency.get("x0", 0))
-                if ages:
-                    frequency_x1 = min(float(word.get("x0", 0)) for word in ages)
+                waiting = next(
+                    (word for word in row if _word_token(word) == "waiting"),
+                    None,
+                )
+                coverage_x0 = float(coverage.get("x0", 0)) if coverage is not None else None
+                frequency_x0 = float(frequency.get("x0", 0)) if frequency is not None else None
+                coverage_x1 = frequency_x0
+                frequency_x1 = (
+                    min(float(word.get("x0", 0)) for word in ages) if ages else None
+                )
+                age_x0 = max(float(word.get("x0", 0)) for word in ages) if ages else None
+                age_x1 = float(waiting.get("x0", 0)) if waiting is not None else None
+                waiting_x0 = age_x1
                 continue
-            if not collecting or waived_x0 is None or frequency_x0 is None:
+            if not collecting or waived_x0 is None:
                 continue
-            if frequency_x1 is None:
+            if frequency_x0 is not None and frequency_x1 is None:
                 frequency_x1 = frequency_x0 + 90
             section_end = (
                 "frequency" in tokens
                 and "limitation" in tokens
                 and "waived" not in tokens
             )
-            # The procedure-code table repeats Frequency in its header. Close
-            # the category above it so those header words are not appended.
             code_header = (
                 "code" in tokens and "frequency" in tokens and "waived" in tokens
             )
-            if section_end or code_header or _is_coverage_footer_row(row):
+            if section_end or code_header or _is_coverage_noise_row(row):
                 close_current()
                 if section_end:
                     collecting = False
@@ -1306,16 +1219,75 @@ def _coverage_frequencies(page_word_lists):
                 name = _row_category_name(row, waived_x0)
                 if not name or _PROCEDURE_CODE_ROW.match(name):
                     continue
-                text = _frequency_column_text(row, frequency_x0, frequency_x1)
-                current_name = name
-                parts = [text] if text else []
+                frequency_text = ""
+                if frequency_x0 is not None:
+                    frequency_text = _frequency_column_text(
+                        row, frequency_x0, frequency_x1 or frequency_x0 + 90
+                    )
+                coverage_text = ""
+                if coverage_x0 is not None:
+                    right = coverage_x1 if coverage_x1 is not None else coverage_x0 + 50
+                    amounts = [
+                        word
+                        for word in row
+                        if coverage_x0 - 8 <= float(word.get("x0", 0)) < right - 2
+                    ]
+                    amounts.sort(key=lambda word: float(word.get("x0", 0)))
+                    if amounts:
+                        coverage_text = str(amounts[0].get("text") or "")
+                age_text = ""
+                if age_x0 is not None:
+                    right = age_x1 if age_x1 is not None else age_x0 + 90
+                    amounts = [
+                        word
+                        for word in row
+                        if age_x0 - 2 <= float(word.get("x0", 0)) < right - 2
+                    ]
+                    amounts.sort(key=lambda word: float(word.get("x0", 0)))
+                    if amounts:
+                        age_text = " ".join(
+                            str(word.get("text") or "").strip() for word in amounts
+                        )
+                waiting_value = ""
+                if waiting_x0 is not None:
+                    months = [
+                        word
+                        for word in row
+                        if float(word.get("x0", 0)) >= waiting_x0 - 8
+                        and re.fullmatch(r"\d+", str(word.get("text") or "").strip())
+                    ]
+                    if months:
+                        months.sort(key=lambda word: float(word.get("x0", 0)))
+                        waiting_value = str(months[-1].get("text") or "").strip()
+                current = {
+                    "name": name,
+                    "coverage": coverage_text,
+                    "frequency_parts": [frequency_text] if frequency_text else [],
+                    "waived": _row_waived_flag(row, waived_x0),
+                    "age_max": age_text,
+                    "waiting": waiting_value,
+                }
                 continue
-            if current_name:
-                extra = _frequency_column_text(row, frequency_x0, frequency_x1)
-                if extra:
-                    parts.append(extra)
+            if current is not None:
+                extra_name = _row_category_name(row, waived_x0)
+                if extra_name:
+                    current["name"] = f"{current['name']} {extra_name}"
+                if frequency_x0 is not None:
+                    extra = _frequency_column_text(
+                        row, frequency_x0, frequency_x1 or frequency_x0 + 90
+                    )
+                    if extra:
+                        current["frequency_parts"].append(extra)
     close_current()
     return found
+
+
+def _coverage_frequencies(page_word_lists):
+    """(category, Frequency Limitation text) for each Coverage category row."""
+    return [
+        (row["name"], row["frequency"])
+        for row in _coverage_table_rows(page_word_lists)
+    ]
 
 
 def _procedure_code_frequency(page_word_lists, code):
@@ -1452,54 +1424,9 @@ def _age_limitation_max_for_category(page_word_lists, category):
     target = str(category or "").strip().lower()
     if not target:
         return ""
-    collecting = False
-    waived_x0 = None
-    age_x0 = None
-    age_x1 = None
-    for words in page_word_lists or []:
-        for row in _cluster_word_rows(words):
-            tokens = {_word_token(word) for word in row}
-            if "category" in tokens and "waived" in tokens:
-                collecting = True
-                ded = next((word for word in row if _word_token(word) == "ded"), None)
-                anchor = ded or next(
-                    word for word in row if _word_token(word) == "waived"
-                )
-                waived_x0 = float(anchor.get("x0", 0))
-                ages = [word for word in row if _word_token(word) == "age"]
-                waiting = next(
-                    (word for word in row if _word_token(word) == "waiting"),
-                    None,
-                )
-                if ages:
-                    age_x0 = max(float(word.get("x0", 0)) for word in ages)
-                if waiting is not None:
-                    age_x1 = float(waiting.get("x0", 0))
-                continue
-            if not collecting or waived_x0 is None or age_x0 is None:
-                continue
-            if (
-                "frequency" in tokens
-                and "limitation" in tokens
-                and "waived" not in tokens
-            ):
-                return ""
-            if not _row_waived_flag(row, waived_x0):
-                continue
-            name = _row_category_name(row, waived_x0)
-            if name.lower() != target:
-                continue
-            right_edge = age_x1 if age_x1 is not None else age_x0 + 90
-            amounts = [
-                word
-                for word in row
-                if age_x0 - 2 <= float(word.get("x0", 0)) < right_edge - 2
-            ]
-            amounts.sort(key=lambda word: float(word.get("x0", 0)))
-            if amounts:
-                return _clean_extracted(
-                    " ".join(str(word.get("text") or "").strip() for word in amounts)
-                )
+    for row in _coverage_table_rows(page_word_lists):
+        if row["name"].lower() == target:
+            return row["age_max"]
     return ""
 
 
@@ -1900,67 +1827,14 @@ def _waiting_period_entries(page_word_lists):
 
     Each match is "<Category> - <months> (Months)".
     """
-    collecting = False
-    waived_x0 = None
-    waiting_x0 = None
     entries = []
-    for words in page_word_lists or []:
-        for row in _cluster_word_rows(words):
-            tokens = {_word_token(word) for word in row}
-            if "category" in tokens and "waived" in tokens:
-                collecting = True
-                ded = next((word for word in row if _word_token(word) == "ded"), None)
-                anchor = ded or next(
-                    word for word in row if _word_token(word) == "waived"
-                )
-                waived_x0 = float(anchor.get("x0", 0))
-                waiting = next(
-                    (word for word in row if _word_token(word) == "waiting"),
-                    None,
-                )
-                if waiting is not None:
-                    waiting_x0 = float(waiting.get("x0", 0))
-                continue
-            if not collecting or waived_x0 is None or waiting_x0 is None:
-                continue
-            if (
-                "frequency" in tokens
-                and "limitation" in tokens
-                and "waived" not in tokens
-            ):
-                return ", ".join(entries)
-            flags = [
-                word
-                for word in row
-                if _word_token(word) in {"yes", "no"}
-                and waived_x0 - 4 <= float(word.get("x0", 0)) <= waived_x0 + 30
-            ]
-            if not flags:
-                continue
-            category_words = [
-                word
-                for word in row
-                if float(word.get("x0", 0)) < waived_x0 - 6
-            ]
-            category_words.sort(key=lambda word: float(word.get("x0", 0)))
-            name = _clean_extracted(
-                " ".join(str(word.get("text") or "").strip() for word in category_words)
-            )
-            if not name or _PROCEDURE_CODE_ROW.match(name):
-                continue
-            months = [
-                word
-                for word in row
-                if float(word.get("x0", 0)) >= waiting_x0 - 8
-                and re.fullmatch(r"\d+", str(word.get("text") or "").strip())
-            ]
-            if not months:
-                continue
-            months.sort(key=lambda word: float(word.get("x0", 0)))
-            value = int(str(months[-1].get("text") or "").strip())
-            if value <= 0:
-                continue
-            entries.append(f"{name} - {value} (Months)")
+    for row in _coverage_table_rows(page_word_lists):
+        if not re.fullmatch(r"\d+", row["waiting"] or ""):
+            continue
+        value = int(row["waiting"])
+        if value <= 0:
+            continue
+        entries.append(f"{row['name']} - {value} (Months)")
     return ", ".join(entries)
 
 
