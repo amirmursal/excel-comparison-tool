@@ -27,6 +27,7 @@ PERSONAL_DETAIL_FORM_FIELDS = (
     ("insurance_mailing_address", "Insurance Mailing Address"),
     ("insurance_company_phone", "Insurance Company/Phone #"),
     ("payer_id", "Payer ID #"),
+    ("plan_id", "Plan ID"),
     ("group_name", "Group Name"),
     ("group_number", "Group Number"),
     ("provider_network_status", "Provider Network Status"),
@@ -360,13 +361,27 @@ def upload_pdf_name_error(filename, patient_name, pms_payer):
     )
 
 
+def _download_name_part(value, drop_hyphens=False):
+    text = _PDF_FILENAME_CHARS.sub("", str(value or ""))
+    if drop_hyphens:
+        # The ID must stay one piece before -BV/-EV. Hyphens are ignored again
+        # when that piece is compared with the saved (PMS) Patient ID.
+        text = re.sub(r"[-–—]", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def output_pdf_download_name(values, variant="bv"):
-    """Per-patient download name so two users do not save the same file."""
-    patient = _PDF_FILENAME_CHARS.sub("", str((values or {}).get("patient_name") or ""))
-    patient = re.sub(r"\s+", " ", patient).strip()
+    """patient-payer-patient id-BV/EV, so two users do not save the same file."""
+    values = values or {}
+    pieces = [
+        _download_name_part(values.get("patient_name")),
+        _download_name_part(values.get("pms_payer")),
+        _download_name_part(values.get("pms_patient_id"), drop_hyphens=True),
+    ]
+    pieces = [piece for piece in pieces if piece]
     ev = str(variant or "bv").lower() == "ev"
-    if patient:
-        return f"{patient} - {'EV' if ev else 'BV'}.pdf"
+    if pieces:
+        return "-".join(pieces) + f"-{'EV' if ev else 'BV'}.pdf"
     return "imagen-row-ev.pdf" if ev else "imagen-row.pdf"
 
 
@@ -437,6 +452,8 @@ def values_from_form(form):
         if key in DATE_FIELD_KEYS:
             text = _format_mmddyyyy(text)
         values[key] = text
+    source = _form_text(form, "bone_graft_d7953_source").lower()
+    values["bone_graft_d7953_source"] = source if source in {"note", "columns"} else ""
     return values
 
 
@@ -448,6 +465,8 @@ def _clean_extracted(value):
 
 # Extra PDF labels for the same form column. Longer / more specific labels first.
 _PDF_LABEL_ALIASES = {
+    # The header value is the next token only: "Plan ID 56910 Group No ...".
+    "plan_id": (),
     "group_number": ("Group Number", "Group No"),
     "missing_tooth_clause": (
         "Missing Tooth Clause? Y/N Notes",
@@ -585,6 +604,12 @@ def _value_on_label_line(line, label):
     return body
 
 
+_PLAN_ID_PATTERN = re.compile(
+    r"(?<![A-Za-z])plan\s+id\s*[:#\-–]?\s*([A-Za-z0-9][A-Za-z0-9\-./]*)",
+    re.IGNORECASE,
+)
+
+
 _GROUP_NO_PATTERN = re.compile(
     r"(?<![A-Za-z])group\s*no\.?\s*[:#\-–]?\s*([A-Za-z0-9][A-Za-z0-9\-./]*)",
     re.IGNORECASE,
@@ -632,6 +657,12 @@ def extract_fields_from_text(text):
         cleaned = _extract_labeled_value(lines, labels, known)
         if cleaned:
             found[key] = cleaned
+    if not found.get("plan_id"):
+        match = _PLAN_ID_PATTERN.search(blob)
+        if match:
+            cleaned = _clean_extracted(match.group(1))
+            if cleaned and cleaned.lower() not in {"group", "no", "number"}:
+                found["plan_id"] = cleaned
     if not found.get("group_number"):
         match = _GROUP_NO_PATTERN.search(blob)
         if match:
@@ -659,6 +690,47 @@ def extract_fields_from_text(text):
 
 def _word_token(word):
     return str(word.get("text") or "").strip().strip(".:#").lower()
+
+
+def _plan_id_from_words(words):
+    """Read the value to the right of a Plan ID label, stopping before Group."""
+    usable = [word for word in words or [] if str(word.get("text") or "").strip()]
+    for word in usable:
+        if _word_token(word) != "id":
+            continue
+        plan_word = None
+        for other in usable:
+            if other is word:
+                continue
+            if abs(float(other.get("top", 0)) - float(word.get("top", 0))) > 3:
+                continue
+            if float(other.get("x1", 0)) > float(word.get("x0", 0)) + 2:
+                continue
+            if plan_word is None or float(other.get("x1", 0)) > float(plan_word.get("x1", 0)):
+                plan_word = other
+        if plan_word is None or _word_token(plan_word) != "plan":
+            continue
+        anchor_top = float(word.get("top", 0))
+        anchor_x1 = float(word.get("x1", 0))
+        right = [
+            other
+            for other in usable
+            if other is not word
+            and other is not plan_word
+            and abs(float(other.get("top", 0)) - anchor_top) <= 3
+            and float(other.get("x0", 0)) >= anchor_x1 - 1
+        ]
+        right.sort(key=lambda other: float(other.get("x0", 0)))
+        for other in right:
+            token = _word_token(other)
+            if not token or token in {":", "-", "–"}:
+                continue
+            if token in {"group", "no", "number", "name"}:
+                break
+            cleaned = _clean_extracted(str(other.get("text") or ""))
+            if cleaned:
+                return cleaned
+    return ""
 
 
 def _group_no_from_words(words):
@@ -1455,11 +1527,36 @@ def _age_limitation_max_for_category(page_word_lists, category):
 
 
 def _display_age_limit(value, zero_label="No Age Limit"):
-    """A max age of 0 is replaced. Fluoride and sealants use Not Covered."""
+    """A max age of 0 is replaced. Orthodontics uses No Age Limit."""
     text = _clean_extracted(value)
     if text == "0":
         return zero_label
     return text
+
+
+def _coverage_amount_is_positive(value):
+    text = _clean_extracted(value)
+    if not text or text.lower() == "not covered":
+        return False
+    bare = text[:-1].strip() if text.endswith("%") else text
+    bare = bare.replace(",", "").replace("$", "")
+    try:
+        return float(bare) > 0
+    except ValueError:
+        return False
+
+
+def _age_limit_with_coverage(age_value, coverage_value):
+    """Age max 0 is No Age Limit when that row's %Coverage is above 0.
+
+    A max of 0 with no coverage, or coverage of 0, stays Not Covered.
+    """
+    text = _clean_extracted(age_value)
+    if text != "0":
+        return text
+    if _coverage_amount_is_positive(coverage_value):
+        return "No Age Limit"
+    return "Not Covered"
 
 
 # Percentage cells filled from a Category row's %Coverage column.
@@ -1806,30 +1903,33 @@ def plan_note_form_fields(page_word_lists):
             continue
         used_fields.add(field)
         entries.append({"category": name, "field": field, "label": label})
+    # A Benefit Plan Note or a real Frequency Limitation fills the row.
+    # Anything else asks for the limitation in a text field.
     graft_frequency = _procedure_code_frequency(page_word_lists, "D7953")
+    graft_limit = _limitation_text_for_form(graft_frequency) if graft_frequency else ""
     if (
         not _bone_graft_note(page_word_lists)
-        and graft_frequency is not None
-        and not _limitation_text_for_form(graft_frequency)
+        and not graft_limit
+        and "bone_graft_d7953_limitations" not in used_fields
     ):
-        if "bone_graft_d7953_limitations" not in used_fields:
-            entries.append(
-                {
-                    "category": "D7953 Bone Graft",
-                    "field": "bone_graft_d7953_limitations",
-                    "label": "D7953 Bone Graft Limitations",
-                }
-            )
+        entries.append(
+            {
+                "category": "D7953 Bone Graft",
+                "field": "bone_graft_d7953_limitations",
+                "label": "D7953 Bone Graft Limitations",
+            }
+        )
+    # Percentage is asked for whenever the %Coverage column does not supply it,
+    # including when the D7953 row is missing.
     graft_coverage = _procedure_code_coverage(page_word_lists, "D7953")
-    if graft_coverage is not None and not graft_coverage:
-        if "bone_graft_d7953" not in used_fields:
-            entries.append(
-                {
-                    "category": "D7953 Bone Graft Percentage",
-                    "field": "bone_graft_d7953",
-                    "label": "D7953 Bone Graft Percentage",
-                }
-            )
+    if not graft_coverage and "bone_graft_d7953" not in used_fields:
+        entries.append(
+            {
+                "category": "D7953 Bone Graft Percentage",
+                "field": "bone_graft_d7953",
+                "label": "D7953 Bone Graft Percentage",
+            }
+        )
     return entries
 
 
@@ -1925,6 +2025,10 @@ def extract_text_from_pdf_bytes(pdf_bytes):
 def extract_fields_from_pdf_bytes(pdf_bytes):
     text, words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
     found = extract_fields_from_text(text)
+    if not found.get("plan_id"):
+        plan_id = _plan_id_from_words(words)
+        if plan_id:
+            found["plan_id"] = plan_id
     if not found.get("group_number"):
         group_no = _group_no_from_words(words)
         if group_no:
@@ -2088,16 +2192,16 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
             page_word_lists, "Preventive: Fluoride"
         )
         if age_limit_fluoride:
-            found["age_limit_fluoride"] = _display_age_limit(
-                age_limit_fluoride, "Not Covered"
+            found["age_limit_fluoride"] = _age_limit_with_coverage(
+                age_limit_fluoride, found.get("fluoride_d1206")
             )
     if not found.get("age_limit_sealants"):
         age_limit_sealants = _age_limitation_max_for_category(
             page_word_lists, "Preventive: Sealant"
         )
         if age_limit_sealants:
-            found["age_limit_sealants"] = _display_age_limit(
-                age_limit_sealants, "Not Covered"
+            found["age_limit_sealants"] = _age_limit_with_coverage(
+                age_limit_sealants, found.get("sealants_d1351")
             )
     if not found.get("prophy_limitations"):
         prophy_limit = _limitation_text_for_form(
@@ -2291,13 +2395,17 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
             )
     graft_note = _bone_graft_note(page_word_lists)
     graft_frequency = _procedure_code_frequency(page_word_lists, "D7953")
-    if not found.get("bone_graft_d7953_limitations"):
-        if graft_note:
+    graft_limit = _limitation_text_for_form(graft_frequency) if graft_frequency else ""
+    if graft_note:
+        if not found.get("bone_graft_d7953_limitations"):
             found["bone_graft_d7953_limitations"] = graft_note
-        elif graft_frequency:
-            graft_limit = _limitation_text_for_form(graft_frequency)
-            if graft_limit:
-                found["bone_graft_d7953_limitations"] = graft_limit
+        found["bone_graft_d7953_source"] = "note"
+    elif graft_limit:
+        if not found.get("bone_graft_d7953_limitations"):
+            found["bone_graft_d7953_limitations"] = graft_limit
+        found["bone_graft_d7953_source"] = "columns"
+    else:
+        found["bone_graft_d7953_source"] = ""
     graft_coverage = _procedure_code_coverage(page_word_lists, "D7953")
     if graft_coverage and not found.get("bone_graft_d7953"):
         found["bone_graft_d7953"] = graft_coverage
@@ -2449,6 +2557,9 @@ def fill_missing_fields(current_values, extracted_values):
         combined = f"{payer}, {phone}" if payer else phone
         filled["insurance_company_phone"] = combined
         updates["insurance_company_phone"] = combined
+    if extracted_values is not None and "bone_graft_d7953_source" in extracted_values:
+        source = str(extracted_values.get("bone_graft_d7953_source") or "").strip().lower()
+        filled["bone_graft_d7953_source"] = source if source in {"note", "columns"} else ""
     if _orthodontics_not_covered((extracted_values or {}).get("orthodontics_coverage")):
         for key in _ORTHO_DETAIL_KEYS:
             if filled.get(key) != "Not Covered":
@@ -2526,7 +2637,8 @@ def build_output_pdf_bytes(values, variant="bv"):
     manual = _manual_keys(values)
     ev = str(variant or "bv").lower() == "ev"
     buffer = io.BytesIO()
-    vertical_margin = 0.25 * inch if ev else 0.4 * inch
+    # EV ends at Date Verified and has to stay on one page.
+    vertical_margin = 0.02 * inch if ev else 0.4 * inch
     doc = SimpleDocTemplate(
         buffer,
         pagesize=letter,
@@ -2636,8 +2748,10 @@ def build_output_pdf_bytes(values, variant="bv"):
         text = str(values.get(key) or "").strip()
         if key in DATE_FIELD_KEYS:
             return _format_mmddyyyy(text)
-        if key in ("age_limit_fluoride", "age_limit_sealants"):
-            return _display_age_limit(text, "Not Covered")
+        if key == "age_limit_fluoride":
+            return _age_limit_with_coverage(text, values.get("fluoride_d1206"))
+        if key == "age_limit_sealants":
+            return _age_limit_with_coverage(text, values.get("sealants_d1351"))
         if key == "ortho_age_limits":
             return _display_age_limit(text)
         if key in _COVERAGE_PERCENT_KEYS:
@@ -2682,6 +2796,7 @@ def build_output_pdf_bytes(values, variant="bv"):
         ),
         label_value_row("Insurance Mailing Address", key="insurance_mailing_address"),
         label_value_row("Payer ID #", key="payer_id"),
+        label_value_row("Plan ID", key="plan_id"),
         label_value_row("Group Name", key="group_name"),
         label_value_row("Group Number", key="group_number"),
         label_value_row("Provider Network Status", key="provider_network_status"),
@@ -2723,6 +2838,21 @@ def build_output_pdf_bytes(values, variant="bv"):
             key="waiting_periods",
             ),
     ]
+    bone_graft_from_note = (
+        str(values.get("bone_graft_d7953_source") or "").strip().lower() == "note"
+    )
+    if bone_graft_from_note:
+        bone_graft_row = [
+            cell("D7953 Bone Graft"),
+            value_cell("bone_graft_d7953_limitations"),
+            "",
+        ]
+    else:
+        bone_graft_row = [
+            cell("D7953 Bone Graft"),
+            pct("bone_graft_d7953"),
+            value_cell("bone_graft_d7953_limitations"),
+        ]
     frequencies_rows = [
         section_header("Frequencies, Coverage & Limitations"),
         [
@@ -2855,11 +2985,7 @@ def build_output_pdf_bytes(values, variant="bv"):
             pct("surgical_extraction_d7210"),
             value_cell("surgical_extraction_d7210_limitations"),
         ],
-        [
-            cell("D7953 Bone Graft"),
-            pct("bone_graft_d7953"),
-            value_cell("bone_graft_d7953_limitations"),
-        ],
+        bone_graft_row,
         [
             cell("D9110 Palliative"),
             pct("palliative_d9110"),
@@ -2955,6 +3081,10 @@ def build_output_pdf_bytes(values, variant="bv"):
             frequencies_start + 25,  # Frequency of D4910 combined with D1110?
             frequencies_start + 27,  # How many quads allowed in one day?
         ]
+        if bone_graft_from_note:
+            frequencies_merged_value_rows.append(
+                frequencies_start + frequencies_rows.index(bone_graft_row)
+            )
         frequencies_full_span_rows = [
             frequencies_start + 14,  # empty spacer after Perm Molars
             frequencies_start + 17,  # empty spacer after Downgrades
@@ -3166,10 +3296,18 @@ PAGE_TEMPLATE = """
             border: 2px solid #d32f2f;
             box-shadow: 0 0 0 1px #d32f2f;
         }
+        input.field-invalid-ev,
+        .date-field.field-invalid-ev {
+            border: 2px solid #b8860b;
+            box-shadow: 0 0 0 1px #b8860b;
+        }
         .field-error {
             margin: 6px 0 0;
             color: #b71c1c;
             font-size: 0.85em;
+        }
+        .field-error.ev-question {
+            color: #8a6a00;
         }
         .date-field {
             position: relative;
@@ -3386,6 +3524,7 @@ PAGE_TEMPLATE = """
                 {% for key, label in pdf_only_fields %}
                 <input type="hidden" id="{{ key }}" name="{{ key }}" value="{{ values.get(key, '') }}">
                 {% endfor %}
+                <input type="hidden" id="bone_graft_d7953_source" name="bone_graft_d7953_source" value="{{ values.get('bone_graft_d7953_source', '') }}">
                 <div class="form-grid">
                     <h3 class="form-section-title">Required from Link</h3>
                     {% for key, label in fields %}
@@ -3518,12 +3657,17 @@ PAGE_TEMPLATE = """
             const active = scope || validationScope || 'bv';
             let firstInvalid = null;
             form.querySelectorAll('input[type="text"]').forEach(function (input) {
-                const inScope = active !== 'ev' || input.hasAttribute('data-ev-field');
+                const evField = input.hasAttribute('data-ev-field');
+                const inScope = active !== 'ev' || evField;
                 const empty = inScope && String(input.value || '').trim() === '';
                 const group = input.closest('.form-group');
                 const dateWrap = input.closest('.date-field');
-                input.classList.toggle('field-invalid', empty && !dateWrap);
-                if (dateWrap) dateWrap.classList.toggle('field-invalid', empty);
+                input.classList.toggle('field-invalid', empty && !dateWrap && !evField);
+                input.classList.toggle('field-invalid-ev', empty && !dateWrap && evField);
+                if (dateWrap) {
+                    dateWrap.classList.toggle('field-invalid', empty && !evField);
+                    dateWrap.classList.toggle('field-invalid-ev', empty && evField);
+                }
                 if (!group) return;
                 let message = group.querySelector('.field-error');
                 if (!empty) {
@@ -3535,7 +3679,8 @@ PAGE_TEMPLATE = """
                     message.className = 'field-error';
                     group.appendChild(message);
                 }
-                message.textContent = 'Please fill this field.';
+                message.classList.toggle('ev-question', evField);
+                message.textContent = evField ? 'This is EV Question' : 'This is BV Question';
                 if (!firstInvalid) firstInvalid = group;
             });
             return firstInvalid;
@@ -3546,8 +3691,9 @@ PAGE_TEMPLATE = """
             form.querySelectorAll('.field-error').forEach(function (message) {
                 message.remove();
             });
-            form.querySelectorAll('.field-invalid').forEach(function (input) {
+            form.querySelectorAll('.field-invalid, .field-invalid-ev').forEach(function (input) {
                 input.classList.remove('field-invalid');
+                input.classList.remove('field-invalid-ev');
             });
         }
 
@@ -3820,7 +3966,7 @@ PAGE_TEMPLATE = """
             host.appendChild(title);
             const note = document.createElement('p');
             note.className = 'section-note';
-            note.textContent = 'These Frequency Limitation values say Other - See plan notes. Type the note for each one.';
+            note.textContent = 'Type the limitation for each row.';
             host.appendChild(note);
             list.forEach(function (note) {
                 const hidden = document.getElementById(note.field);
@@ -3889,12 +4035,20 @@ PAGE_TEMPLATE = """
         }
 
         function outputPdfName(variant) {
-            var patient = String(document.getElementById('patient_name').value || '')
-                .replace(/[\\\\/:*?"<>|]/g, '')
-                .replace(/\\s+/g, ' ')
-                .trim();
-            if (patient) return patient + (variant === 'ev' ? ' - EV.pdf' : ' - BV.pdf');
-            return variant === 'ev' ? 'imagen-row-ev.pdf' : 'imagen-row.pdf';
+            function part(id, dropHyphens) {
+                var input = document.getElementById(id);
+                var text = String(input && input.value || '')
+                    .replace(/[\\\\/:*?"<>|]/g, '')
+                    .replace(/\\s+/g, ' ')
+                    .trim();
+                if (dropHyphens) text = text.replace(/[-–—]/g, '');
+                return text;
+            }
+            var pieces = [part('patient_name'), part('pms_payer'), part('pms_patient_id', true)].filter(function (item) {
+                return item;
+            });
+            if (!pieces.length) return variant === 'ev' ? 'imagen-row-ev.pdf' : 'imagen-row.pdf';
+            return pieces.join('-') + (variant === 'ev' ? '-EV.pdf' : '-BV.pdf');
         }
 
         async function processForm(url, downloadName, loadingMessage, scope) {
