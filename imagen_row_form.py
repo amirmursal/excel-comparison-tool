@@ -19,6 +19,7 @@ FORM_FIELDS = (
     ("appointment_date", "Appointment Date"),
     ("provider_name", "Provider Name"),
     ("location", "Location"),
+    ("pms_patient_id", "(PMS) Patient ID"),
 )
 
 # Optional fields (form + PDF only; not allocation URL contract).
@@ -300,6 +301,10 @@ _FIELD_PATTERNS = {
     ],
     "location": [
         r"location\s*[:\-]\s*(.+)",
+    ],
+    "pms_patient_id": [
+        r"\(pms\)\s*patient\s*id\s*[:\-]\s*([A-Za-z0-9\-]+)",
+        r"(?:pms\s*)?patient\s*id\s*[:\-]\s*([A-Za-z0-9\-]+)",
     ],
 }
 
@@ -1859,6 +1864,18 @@ def apply_plan_notes_from_form(values, form):
         elif text:
             extras.append({"category": category, "value": text})
     values["_extra_plan_notes"] = extras
+    raw_manual = ""
+    if form is not None and hasattr(form, "get"):
+        raw_manual = form.get("manual_fields") or ""
+    try:
+        parsed_manual = json.loads(raw_manual) if raw_manual else []
+    except (TypeError, ValueError):
+        parsed_manual = []
+    if not isinstance(parsed_manual, list):
+        parsed_manual = []
+    values["_manual_fields"] = [
+        str(item).strip() for item in parsed_manual if str(item).strip()
+    ]
     return values
 
 
@@ -2481,6 +2498,18 @@ def _location_doctor_value(location, provider):
     return location or provider
 
 
+def _manual_keys(values):
+    """Field keys typed on the form. History is always typed."""
+    raw = (values or {}).get("_manual_fields") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    keys = set()
+    if isinstance(raw, (list, tuple, set)):
+        keys = {str(item).strip() for item in raw if str(item).strip()}
+    keys.update(HISTORY_MANUAL_FIELD_KEYS)
+    return keys
+
+
 def build_output_pdf_bytes(values, variant="bv"):
     """Build bordered Imagen form PDF (label + value / Percentage + Limitations).
 
@@ -2494,6 +2523,7 @@ def build_output_pdf_bytes(values, variant="bv"):
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
     values = values or {}
+    manual = _manual_keys(values)
     ev = str(variant or "bv").lower() == "ev"
     buffer = io.BytesIO()
     vertical_margin = 0.25 * inch if ev else 0.4 * inch
@@ -2516,6 +2546,13 @@ def build_output_pdf_bytes(values, variant="bv"):
         leading=9,
         textColor=colors.HexColor("#222222"),
     )
+    bold_style = ParagraphStyle(
+        "ImagenCellBold",
+        fontName="Helvetica-Bold",
+        fontSize=8,
+        leading=9,
+        textColor=colors.HexColor("#222222"),
+    )
     header_style = ParagraphStyle(
         "ImagenHeader",
         fontName="Helvetica-Bold",
@@ -2533,26 +2570,63 @@ def build_output_pdf_bytes(values, variant="bv"):
         textColor=colors.white,
     )
 
-    def cell(text):
-        return Paragraph(str(text or "").replace("&", "&amp;").replace("<", "&lt;"), cell_style)
+    def cell(text, bold=False):
+        safe = str(text or "").replace("&", "&amp;").replace("<", "&lt;")
+        return Paragraph(safe, bold_style if bold else cell_style)
+
+    def value_cell(key):
+        text = v(key)
+        return cell(text, bold=bool(text) and key in manual)
+
+    def mixed_cell(parts):
+        chunks = []
+        for text, bold in parts:
+            text = str(text or "")
+            if not text:
+                continue
+            safe = text.replace("&", "&amp;").replace("<", "&lt;")
+            if bold:
+                chunks.append(f'<font name="Helvetica-Bold">{safe}</font>')
+            else:
+                chunks.append(safe)
+        return Paragraph("".join(chunks), cell_style)
+
+    def csv_cell(items):
+        parts = []
+        for text, key in items:
+            text = str(text or "").strip()
+            if not text:
+                continue
+            if parts:
+                parts.append((", ", False))
+            parts.append((text, key in manual))
+        return mixed_cell(parts)
+
+    def location_cell():
+        location = str(values.get("location") or "").strip()
+        provider = str(values.get("provider_name") or "").strip()
+        parts = []
+        if location:
+            parts.append((location, "location" in manual))
+        if location and provider:
+            parts.append(("/ ", False))
+        if provider:
+            parts.append((provider, "provider_name" in manual))
+        return mixed_cell(parts)
 
     def section_header(title):
         # 3 cells so Table stays consistent; SPAN covers all columns.
         return [Paragraph(title, header_style), "", ""]
 
-    def label_value_row(label, value=""):
+    def label_value_row(label, value="", key=None):
         # Value spans Percentage + Limitations columns for earlier sections.
-        return [cell(label), cell(value), ""]
-
-    patient_value = _join_csv_parts(
-        values.get("patient_name"), values.get("patient_dob")
-    )
-    subscriber_value = _join_csv_parts(
-        values.get("subscriber_name"), values.get("subscriber_dob")
-    )
-    subscriber_id = str(values.get("pms_subscriber_id") or "").strip()
-    payer = str(values.get("pms_payer") or "").strip()
-    insurance_company_phone = str(values.get("insurance_company_phone") or "").strip() or payer
+        if key:
+            shown = value_cell(key)
+        elif isinstance(value, Paragraph):
+            shown = value
+        else:
+            shown = cell(value)
+        return [cell(label), shown, ""]
 
     def v(key):
         if key in _ORTHO_DETAIL_KEYS and _orthodontics_not_covered(
@@ -2577,60 +2651,77 @@ def build_output_pdf_bytes(values, variant="bv"):
         return f"{text}%"
 
     def pct(key):
-        return cell(percent(v(key)))
+        text = percent(v(key))
+        return cell(text, bold=bool(text) and key in manual)
 
     personal_rows = [
         section_header("Personal Information"),
+        label_value_row("Location Name/ Doctor Name", location_cell()),
+        label_value_row("Appointment Date", key="appointment_date"),
         label_value_row(
-            "Location Name/ Doctor Name",
-            _location_doctor_value(values.get("location"), values.get("provider_name")),
+            "Patient name, DOB",
+            csv_cell([
+                (values.get("patient_name"), "patient_name"),
+                (v("patient_dob"), "patient_dob"),
+            ]),
         ),
-        label_value_row("Appointment Date", v("appointment_date")),
-        label_value_row("Patient name, DOB", patient_value),
-        label_value_row("Subscriber Name, DOB", subscriber_value),
-        label_value_row("Subscriber ID #", subscriber_id),
-        label_value_row("Insurance Company/Phone #", insurance_company_phone),
-        label_value_row("Insurance Mailing Address", v("insurance_mailing_address")),
-        label_value_row("Payer ID #", v("payer_id")),
-        label_value_row("Group Name", v("group_name")),
-        label_value_row("Group Number", v("group_number")),
-        label_value_row("Provider Network Status", v("provider_network_status")),
-        label_value_row("Coordination of Benefits", v("coordination_of_benefits")),
+        label_value_row(
+            "Subscriber Name, DOB",
+            csv_cell([
+                (values.get("subscriber_name"), "subscriber_name"),
+                (v("subscriber_dob"), "subscriber_dob"),
+            ]),
+        ),
+        label_value_row("Subscriber ID #", key="pms_subscriber_id"),
+        label_value_row("Patient ID #", key="pms_patient_id"),
+        label_value_row(
+            "Insurance Company/Phone #",
+            value_cell("insurance_company_phone")
+            if str(values.get("insurance_company_phone") or "").strip()
+            else value_cell("pms_payer"),
+        ),
+        label_value_row("Insurance Mailing Address", key="insurance_mailing_address"),
+        label_value_row("Payer ID #", key="payer_id"),
+        label_value_row("Group Name", key="group_name"),
+        label_value_row("Group Number", key="group_number"),
+        label_value_row("Provider Network Status", key="provider_network_status"),
+        label_value_row("Coordination of Benefits", key="coordination_of_benefits"),
     ]
     benefit_rows = [
         section_header("Benefit Breakdown"),
-        label_value_row("Effective Date of Plan", v("effective_date_of_plan")),
-        label_value_row("Calendar or Fiscal Year", v("calendar_or_fiscal_year")),
-        label_value_row("Annual Max Amount", v("annual_max_amount")),
-        label_value_row("Annual Max Remaining", v("annual_max_remaining")),
-        label_value_row("Individual Deductible", v("individual_deductible")),
-        label_value_row("Individual Deductible Remaining", v("individual_deductible_met")),
-        label_value_row("Family Deductible", v("family_deductible")),
-        label_value_row("Family Deductible Remaining", v("family_deductible_met")),
+        label_value_row("Effective Date of Plan", key="effective_date_of_plan"),
+        label_value_row("Calendar or Fiscal Year", key="calendar_or_fiscal_year"),
+        label_value_row("Annual Max Amount", key="annual_max_amount"),
+        label_value_row("Annual Max Remaining", key="annual_max_remaining"),
+        label_value_row("Individual Deductible", key="individual_deductible"),
+        label_value_row("Individual Deductible Remaining", key="individual_deductible_met"),
+        label_value_row("Family Deductible", key="family_deductible"),
+        label_value_row("Family Deductible Remaining", key="family_deductible_met"),
         label_value_row(
             "Deductible Applies to: Prev/Basic/Major/Ortho",
-            v("deductible_applies_to"),
-        ),
+            key="deductible_applies_to",
+            ),
         label_value_row(
             "Does Max Apply to Preventative",
-            v("preventative_subject_to_annual_max"),
-        ),
+            key="preventative_subject_to_annual_max",
+            ),
     ]
     coverage_rows = [
         section_header("Coverage Percentage & Limitations"),
-        label_value_row("Preventative", v("preventative")),
-        label_value_row("Basic", v("basic")),
-        label_value_row("Major", v("major")),
-        label_value_row("Endo", v("endo")),
-        label_value_row("Perio", v("perio")),
-        label_value_row("Oral Surgery", v("oral_surgery")),
+        label_value_row("Preventative", key="preventative"),
+        label_value_row("Basic", key="basic"),
+        label_value_row("Major", key="major"),
+        label_value_row("Endo", key="endo"),
+        label_value_row("Perio", key="perio"),
+        label_value_row("Oral Surgery", key="oral_surgery"),
         label_value_row(
-            "Missing Tooth Clause? Y/N Notes", v("missing_tooth_clause")
+            "Missing Tooth Clause? Y/N Notes",
+            key="missing_tooth_clause",
         ),
         label_value_row(
             "Waiting Periods? Y/N – Which procedures?",
-            v("waiting_periods"),
-        ),
+            key="waiting_periods",
+            ),
     ]
     frequencies_rows = [
         section_header("Frequencies, Coverage & Limitations"),
@@ -2642,183 +2733,183 @@ def build_output_pdf_bytes(values, variant="bv"):
         [
             cell("Periodic Exams (D0120)"),
             pct("periodic_exams"),
-            cell(v("periodic_exams_limitations")),
+            value_cell("periodic_exams_limitations"),
         ],
         [
             cell("Limited Exams (D0140):"),
             pct("limited_exams"),
-            cell(v("limited_exams_limitations")),
+            value_cell("limited_exams_limitations"),
         ],
         [
             cell("FMX/Pano Frequency (D0210/D0330)"),
             pct("fmx_pano_frequency"),
-            cell(v("fmx_pano_frequency_limitations")),
+            value_cell("fmx_pano_frequency_limitations"),
         ],
         # Merged Percentage + Limitations into one value cell
-        [cell("FMX/Pano Shared freq? Yes/No"), cell(v("fmx_pano_shared_freq")), ""],
-        [cell("D0220: PAs"), pct("pas_d0220"), cell(v("pas_d0220_limitations"))],
+        [cell("FMX/Pano Shared freq? Yes/No"), value_cell("fmx_pano_shared_freq"), ""],
+        [cell("D0220: PAs"), pct("pas_d0220"), value_cell("pas_d0220_limitations")],
         [
             cell("Bitewings (D0274)"),
             pct("bitewings_d0274"),
-            cell(v("bitewings_d0274_limitations")),
+            value_cell("bitewings_d0274_limitations"),
         ],
         [
             cell("Prophy (D1120 or D1110)"),
             pct("prophy_coverage"),
-            cell(v("prophy_limitations")),
+            value_cell("prophy_limitations"),
         ],
         [
             cell("Fluoride (D1206)"),
             pct("fluoride_d1206"),
-            cell(v("fluoride_d1206_limitations")),
+            value_cell("fluoride_d1206_limitations"),
         ],
         # Merged Percentage + Limitations into one value cell
-        [cell("Age Limit on Fluoride?"), cell(v("age_limit_fluoride")), ""],
+        [cell("Age Limit on Fluoride?"), value_cell("age_limit_fluoride"), ""],
         [
             cell("Sealants (D1351)"),
             pct("sealants_d1351"),
-            cell(v("sealants_limitations")),
+            value_cell("sealants_limitations"),
         ],
         # Merged Percentage + Limitations into one value cell
-        [cell("Age Limit on Sealants"), cell(v("age_limit_sealants")), ""],
-        [cell("Perm Molars only?"), cell(v("perm_molars_only")), ""],
+        [cell("Age Limit on Sealants"), value_cell("age_limit_sealants"), ""],
+        [cell("Perm Molars only?"), value_cell("perm_molars_only"), ""],
         # Empty row spanning label + Percentage + Limitations
         ["", "", ""],
         [
             cell("D2391 Posterior Composite"),
             pct("posterior_composite_d2391"),
-            cell(v("posterior_composite_d2391_limitations")),
+            value_cell("posterior_composite_d2391_limitations"),
         ],
         # Merged Percentage + Limitations into one value cell
         [
             cell("Fillings Downgrade(D2391)"),
-            cell(v("downgrades_posterior_composites")),
+            value_cell("downgrades_posterior_composites"),
             "",
         ],
         # Empty row spanning label + Percentage + Limitations
         ["", "", ""],
-        [cell("D2740 Posterior Crown:"), pct("crown_d2740"), cell(v("crown_d2740_limitations"))],
+        [cell("D2740 Posterior Crown:"), pct("crown_d2740"), value_cell("crown_d2740_limitations")],
         # Merged Percentage + Limitations into one value cell
-        [cell("Crowns Downgrade:"), cell(v("crowns_downgrade")), ""],
-        [cell("D2950 Build Up"), pct("buildup_d2950"), cell(v("buildup_d2950_limitations"))],
+        [cell("Crowns Downgrade:"), value_cell("crowns_downgrade"), ""],
+        [cell("D2950 Build Up"), pct("buildup_d2950"), value_cell("buildup_d2950_limitations")],
         # Merged Percentage + Limitations into one value cell
-        [cell("Paid at Prep or Seat Date?"), cell(v("paid_at_prep_or_seat")), ""],
-        [cell("Endo D3310"), pct("endo_d3310"), cell(v("endo_d3310_limitations"))],
+        [cell("Paid at Prep or Seat Date?"), value_cell("paid_at_prep_or_seat"), ""],
+        [cell("Endo D3310"), pct("endo_d3310"), value_cell("endo_d3310_limitations")],
         # Empty row spanning label + Percentage + Limitations
         ["", "", ""],
         [
             cell("Perio Maintenance (D4910)"),
             pct("perio_maint"),
-            cell(v("perio_maint_limitations")),
+            value_cell("perio_maint_limitations"),
         ],
         # Merged Percentage + Limitations into one value cell
         [
             cell("Frequency of D4910 combined with D1110?"),
-            cell(v("frequency_d4910_d1110")),
+            value_cell("frequency_d4910_d1110"),
             "",
         ],
         [
             cell("Scaling & Root Planning (D4341/D4342)"),
             pct("srp_d4341"),
-            cell(v("srp_d4341_limitations")),
+            value_cell("srp_d4341_limitations"),
         ],
         # Merged Percentage + Limitations into one value cell
         [
             cell("How many quads allowed in one day?"),
-            cell(v("quads_allowed_one_day")),
+            value_cell("quads_allowed_one_day"),
             "",
         ],
-        [cell("D4381 Arestin"), pct("arestin_d4381"), cell(v("arestin_d4381_limitations"))],
-        [cell("D4355 FMD"), pct("fmd_d4355"), cell(v("fmd_d4355_limitations"))],
+        [cell("D4381 Arestin"), pct("arestin_d4381"), value_cell("arestin_d4381_limitations")],
+        [cell("D4355 FMD"), pct("fmd_d4355"), value_cell("fmd_d4355_limitations")],
         # Empty row spanning label + Percentage + Limitations
         ["", "", ""],
         [
             cell("D5110 Denture"),
             pct("denture_d5110"),
-            cell(v("denture_d5110_limitations")),
+            value_cell("denture_d5110_limitations"),
         ],
         # Empty row spanning label + Percentage + Limitations
         ["", "", ""],
         [
             cell("D6010 Implant"),
             pct("implant_d6010"),
-            cell(v("implant_d6010_limitations")),
+            value_cell("implant_d6010_limitations"),
         ],
         [
             cell("D6057 Abutment"),
             pct("abutment_d6057"),
-            cell(v("abutment_d6057_limitations")),
+            value_cell("abutment_d6057_limitations"),
         ],
         [
             cell("D6058 Implant Crown"),
             pct("implant_crown_d6058"),
-            cell(v("implant_crown_d6058_limitations")),
+            value_cell("implant_crown_d6058_limitations"),
         ],
         [
             cell("D7140 Simple Extraction"),
             pct("simple_extraction_d7140"),
-            cell(v("simple_extraction_d7140_limitations")),
+            value_cell("simple_extraction_d7140_limitations"),
         ],
         [
             cell("D7210 Surgical Extraction"),
             pct("surgical_extraction_d7210"),
-            cell(v("surgical_extraction_d7210_limitations")),
+            value_cell("surgical_extraction_d7210_limitations"),
         ],
         [
             cell("D7953 Bone Graft"),
             pct("bone_graft_d7953"),
-            cell(v("bone_graft_d7953_limitations")),
+            value_cell("bone_graft_d7953_limitations"),
         ],
         [
             cell("D9110 Palliative"),
             pct("palliative_d9110"),
-            cell(v("palliative_d9110_limitations")),
+            value_cell("palliative_d9110_limitations"),
         ],
         [
             cell("D9223 Sedation"),
             pct("sedation_d9223"),
-            cell(v("sedation_d9223_limitations")),
+            value_cell("sedation_d9223_limitations"),
         ],
         [
             cell("D9230 Nitrous"),
             pct("nitrous_d9230"),
-            cell(v("nitrous_d9230_limitations")),
+            value_cell("nitrous_d9230_limitations"),
         ],
         [
             cell("D9944 Occlusal Guard/Limitation"),
             pct("nightguard_d9944"),
-            cell(v("nightguard_d9944_limitations")),
+            value_cell("nightguard_d9944_limitations"),
         ],
     ]
     orthodontics_rows = [
         section_header("Orthodontics"),
-        [cell("Orthodontics"), pct("orthodontics_coverage"), cell(v("orthodontics_notes"))],
-        [cell("Age Limits"), cell(v("ortho_age_limits")), ""],
-        [cell("Ortho Lifetime Max"), cell(v("ortho_lifetime_max")), ""],
-        [cell("Ortho LTM Remaining"), cell(v("ortho_ltm_remaining")), ""],
-        [cell("Ortho Deductible"), cell(v("ortho_deductible")), ""],
+        [cell("Orthodontics"), pct("orthodontics_coverage"), value_cell("orthodontics_notes")],
+        [cell("Age Limits"), value_cell("ortho_age_limits"), ""],
+        [cell("Ortho Lifetime Max"), value_cell("ortho_lifetime_max"), ""],
+        [cell("Ortho LTM Remaining"), value_cell("ortho_ltm_remaining"), ""],
+        [cell("Ortho Deductible"), value_cell("ortho_deductible"), ""],
         # Common History header directly below Ortho Deductible
         [Paragraph("History", header_style), "", ""],
-        [cell("Exam"), cell(v("exam")), ""],
-        [cell("Prophy"), cell(v("prophy")), ""],
-        [cell("Bitewings"), cell(v("bitewings")), ""],
-        [cell("Fluoride"), cell(v("fluoride")), ""],
-        [cell("Pano/ FMX"), cell(v("pano_fmx")), ""],
+        [cell("Exam"), value_cell("exam"), ""],
+        [cell("Prophy"), value_cell("prophy"), ""],
+        [cell("Bitewings"), value_cell("bitewings"), ""],
+        [cell("Fluoride"), value_cell("fluoride"), ""],
+        [cell("Pano/ FMX"), value_cell("pano_fmx"), ""],
         # Empty bar: club columns with header background
         ["", "", ""],
-        [cell("Verified By"), cell(v("verified_by")), ""],
-        [cell("Date Verified"), cell(v("date_verified")), ""],
+        [cell("Verified By"), value_cell("verified_by"), ""],
+        [cell("Date Verified"), value_cell("date_verified"), ""],
     ]
     for note in values.get("_extra_plan_notes") or []:
         category = str(note.get("category") or "").strip()
         note_text = str(note.get("value") or "").strip()
         if category and note_text:
-            frequencies_rows.append([cell(category), cell(""), cell(note_text)])
+            frequencies_rows.append([cell(category), cell(""), cell(note_text, bold=True)])
     if ev:
         # Header, subheader, and procedure rows through Age Limit on Sealants.
         frequencies_rows = frequencies_rows[:13]
-        frequencies_rows.append([cell("Verified By"), cell(v("verified_by")), ""])
-        frequencies_rows.append([cell("Date Verified"), cell(v("date_verified")), ""])
+        frequencies_rows.append([cell("Verified By"), value_cell("verified_by"), ""])
+        frequencies_rows.append([cell("Date Verified"), value_cell("date_verified"), ""])
         orthodontics_rows = []
     table_data = (
         personal_rows
@@ -3313,6 +3404,7 @@ PAGE_TEMPLATE = """
                     {% endfor %}
                     {% endfor %}
                     <input type="hidden" id="plan_note_manifest" name="plan_note_manifest" value="[]">
+                    <input type="hidden" id="manual_fields" name="manual_fields" value="[]">
                     <div class="form-footer">
                         <div class="upload-box">
                             <div class="form-group" style="margin-bottom: 0;">
@@ -3502,11 +3594,13 @@ PAGE_TEMPLATE = """
                 if (!iso || !isRealIsoDate(iso)) {
                     textInput.value = '';
                     picker.value = '';
+                    markManual(textInput);
                     updateProcessButton();
                     return;
                 }
                 textInput.value = toUsDate(iso);
                 picker.value = iso;
+                markManual(textInput);
                 updateProcessButton();
             }
             textInput.addEventListener('change', commitTextDate);
@@ -3515,10 +3609,12 @@ PAGE_TEMPLATE = """
                 if (!picker.value || !isRealIsoDate(picker.value)) {
                     textInput.value = '';
                     picker.value = '';
+                    markManual(textInput);
                     updateProcessButton();
                     return;
                 }
                 textInput.value = toUsDate(picker.value);
+                markManual(textInput);
                 updateProcessButton();
             });
         });
@@ -3679,7 +3775,7 @@ PAGE_TEMPLATE = """
                 const blob = await requestPdf('/imagen-row/preview');
                 if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
                 previewObjectUrl = URL.createObjectURL(blob);
-                previewFrame.src = previewObjectUrl;
+                previewFrame.src = previewObjectUrl + '#toolbar=0&navpanes=0';
                 previewModal.classList.add('open');
                 previewModal.setAttribute('aria-hidden', 'false');
                 if (filled.updated.length) {
@@ -3751,13 +3847,27 @@ PAGE_TEMPLATE = """
             updateProcessButton();
         }
 
+        const manualFields = new Set();
+        function syncManualFields() {
+            const holder = document.getElementById('manual_fields');
+            if (holder) holder.value = JSON.stringify(Array.from(manualFields));
+        }
+        function markManual(input) {
+            if (!input || !input.name) return;
+            if (String(input.value || '').trim()) manualFields.add(input.name);
+            else manualFields.delete(input.name);
+            syncManualFields();
+        }
+
         form.addEventListener('input', function (event) {
             if (event.target && event.target.matches && event.target.matches('input[type="text"]')) {
+                markManual(event.target);
                 updateProcessButton();
             }
         });
         form.addEventListener('change', function (event) {
             if (event.target && event.target.matches && event.target.matches('input[type="text"]')) {
+                markManual(event.target);
                 updateProcessButton();
             }
         });
