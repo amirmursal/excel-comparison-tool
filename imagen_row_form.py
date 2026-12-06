@@ -197,10 +197,12 @@ _PLAN_NOTE_TARGETS = {
 }
 # These output rows never get a typed plan-note field.
 _PLAN_NOTE_NO_TEXT_FIELD = {"orthodontics"}
-FREQUENCY_DETAIL_FORM_FIELDS = (
+EV_FREQUENCY_FORM_FIELDS = (
+    ("fmx_pano_shared_freq", "FMX/Pano Shared freq? Yes/No"),
     ("age_limit_fluoride", "Age Limit on Fluoride?"),
     ("age_limit_sealants", "Age Limit on Sealants"),
-    ("fmx_pano_shared_freq", "FMX/Pano Shared freq? Yes/No"),
+)
+BV_FREQUENCY_FORM_FIELDS = (
     ("perm_molars_only", "Perm Molars only?"),
     (
         "downgrades_posterior_composites",
@@ -214,17 +216,34 @@ FREQUENCY_DETAIL_FORM_FIELDS = (
     ),
     ("quads_allowed_one_day", "How many quads allowed in one day?"),
 )
+FREQUENCY_DETAIL_FORM_FIELDS = EV_FREQUENCY_FORM_FIELDS + BV_FREQUENCY_FORM_FIELDS
 ORTHO_DETAIL_FORM_FIELDS = (
     ("ortho_ltm_remaining", "Ortho LTM Remaining"),
 )
-DETAIL_FORM_FIELDS = (
+BV_HISTORY_FORM_FIELDS = (
     ("exam", "Exam"),
     ("prophy", "Prophy"),
     ("bitewings", "Bitewings"),
     ("fluoride", "Fluoride"),
     ("pano_fmx", "Pano/ FMX"),
+)
+EV_VERIFICATION_FORM_FIELDS = (
     ("verified_by", "Verified By"),
     ("date_verified", "Date Verified"),
+)
+DETAIL_FORM_FIELDS = BV_HISTORY_FORM_FIELDS + EV_VERIFICATION_FORM_FIELDS
+EV_FIELD_SECTIONS = (
+    ("Required from Link", FORM_FIELDS),
+    ("Personal Information", PERSONAL_DETAIL_FORM_FIELDS),
+    ("Benefit Breakdown", BENEFIT_DETAIL_FORM_FIELDS),
+    ("Coverage", COVERAGE_DETAIL_FORM_FIELDS),
+    ("Frequencies", EV_FREQUENCY_FORM_FIELDS),
+    ("Verification", EV_VERIFICATION_FORM_FIELDS),
+)
+BV_FIELD_SECTIONS = (
+    ("Frequencies", BV_FREQUENCY_FORM_FIELDS),
+    ("Orthodontics", ORTHO_DETAIL_FORM_FIELDS),
+    ("History", BV_HISTORY_FORM_FIELDS),
 )
 # History is typed on the form. PDF notes and labels must not fill these.
 HISTORY_MANUAL_FIELD_KEYS = tuple(key for key, _label in DETAIL_FORM_FIELDS)
@@ -3340,24 +3359,45 @@ PAGE_TEMPLATE = """
             grid-column: 1 / -1;
             margin-top: 8px;
         }
-        #plan-note-fields {
+        .requirement-block {
+            grid-column: 1 / -1;
+            padding: 16px 16px 8px;
+            border-radius: 12px;
+        }
+        .requirement-block.ev-block {
+            border: 1px solid #e6d3a1;
+            background: #fffdf6;
+        }
+        .requirement-block.bv-block {
+            margin-top: 18px;
+            border: 1px solid #f3c1c1;
+            background: #fffafa;
+        }
+        .requirement-heading {
+            margin: 0 0 4px;
+            font-size: 1.2em;
+        }
+        .ev-block .requirement-heading { color: #8a6a00; }
+        .bv-block .requirement-heading { color: #b71c1c; }
+        .requirement-note {
+            margin: 0 0 12px;
+            color: #666;
+            font-size: 0.92em;
+        }
+        .plan-note-fields {
             grid-column: 1 / -1;
             display: grid;
             grid-template-columns: 1fr 1fr;
             gap: 14px 28px;
             margin-top: 8px;
-            padding: 4px 16px 16px;
-            border: 1px solid #e8eaf6;
-            border-radius: 10px;
-            background: #fafbff;
         }
-        #plan-note-fields:empty { display: none; }
-        #plan-note-fields .form-section-title {
+        .plan-note-fields:empty { display: none; }
+        .plan-note-fields .form-section-title {
             border-top: none;
             margin-top: 0;
             padding-top: 12px;
         }
-        #plan-note-fields .section-note {
+        .plan-note-fields .section-note {
             grid-column: 1 / -1;
             margin: 4px 0 2px;
             color: #666;
@@ -3365,7 +3405,7 @@ PAGE_TEMPLATE = """
         }
         .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
         @media (max-width: 980px) {
-            .form-grid, #plan-note-fields { grid-template-columns: 1fr; }
+            .form-grid, .plan-note-fields { grid-template-columns: 1fr; }
         }
         button {
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
@@ -3526,22 +3566,38 @@ PAGE_TEMPLATE = """
                 {% endfor %}
                 <input type="hidden" id="bone_graft_d7953_source" name="bone_graft_d7953_source" value="{{ values.get('bone_graft_d7953_source', '') }}">
                 <div class="form-grid">
-                    <h3 class="form-section-title">Required from Link</h3>
-                    {% for key, label in fields %}
-                    <div class="form-group">
-                        <label for="{{ key }}">{{ label }}</label>
-                        {{ field_input(key) }}
-                    </div>
-                    {% endfor %}
-                    {% for section_title, section_fields in optional_sections %}
-                    <h3 class="form-section-title">{{ section_title }}</h3>
-                    {% for key, label in section_fields %}
-                    <div class="form-group">
-                        <label for="{{ key }}">{{ label }}</label>
-                        {{ field_input(key) }}
-                    </div>
-                    {% endfor %}
-                    {% endfor %}
+                    <section class="requirement-block ev-block">
+                        <h3 class="requirement-heading">EV Required</h3>
+                        <p class="requirement-note">Required for Process EV Form and Process BV form.</p>
+                        <div class="form-grid">
+                            {% for section_title, section_fields in ev_sections %}
+                            <h3 class="form-section-title">{{ section_title }}</h3>
+                            {% for key, label in section_fields %}
+                            <div class="form-group">
+                                <label for="{{ key }}">{{ label }}</label>
+                                {{ field_input(key) }}
+                            </div>
+                            {% endfor %}
+                            {% endfor %}
+                            <div id="ev-plan-note-fields" class="plan-note-fields"></div>
+                        </div>
+                    </section>
+                    <section class="requirement-block bv-block">
+                        <h3 class="requirement-heading">BV Required</h3>
+                        <p class="requirement-note">Required for Process BV form.</p>
+                        <div class="form-grid">
+                            {% for section_title, section_fields in bv_sections %}
+                            <h3 class="form-section-title">{{ section_title }}</h3>
+                            {% for key, label in section_fields %}
+                            <div class="form-group">
+                                <label for="{{ key }}">{{ label }}</label>
+                                {{ field_input(key) }}
+                            </div>
+                            {% endfor %}
+                            {% endfor %}
+                            <div id="bv-plan-note-fields" class="plan-note-fields"></div>
+                        </div>
+                    </section>
                     <input type="hidden" id="plan_note_manifest" name="plan_note_manifest" value="[]">
                     <input type="hidden" id="manual_fields" name="manual_fields" value="[]">
                     <div class="form-footer">
@@ -3552,7 +3608,6 @@ PAGE_TEMPLATE = """
                             </div>
                         </div>
                     </div>
-                    <div id="plan-note-fields"></div>
                     <div class="form-footer">
                         <div id="status" class="status" role="status"></div>
                         <div class="actions">
@@ -3947,48 +4002,69 @@ PAGE_TEMPLATE = """
         });
 
         function renderPlanNoteFields(notes) {
-            const host = document.getElementById('plan-note-fields');
+            const evHost = document.getElementById('ev-plan-note-fields');
+            const bvHost = document.getElementById('bv-plan-note-fields');
             const manifest = document.getElementById('plan_note_manifest');
             const kept = {};
-            host.querySelectorAll('input[type="text"]').forEach(function (input) {
-                kept[input.name] = input.value;
+            [evHost, bvHost].forEach(function (host) {
+                if (!host) return;
+                host.querySelectorAll('input[type="text"]').forEach(function (input) {
+                    kept[input.name] = input.value;
+                });
+                host.innerHTML = '';
             });
-            host.innerHTML = '';
             const list = Array.isArray(notes) ? notes : [];
             if (!list.length) {
                 manifest.value = '[]';
                 updateProcessButton();
                 return;
             }
-            const title = document.createElement('h3');
-            title.className = 'form-section-title';
-            title.textContent = 'Plan notes';
-            host.appendChild(title);
-            const note = document.createElement('p');
-            note.className = 'section-note';
-            note.textContent = 'Type the limitation for each row.';
-            host.appendChild(note);
-            list.forEach(function (note) {
-                const hidden = document.getElementById(note.field);
-                if (hidden && hidden.type === 'hidden') hidden.remove();
-                const group = document.createElement('div');
-                group.className = 'form-group';
-                const label = document.createElement('label');
-                label.htmlFor = note.field;
-                label.textContent = note.label;
-                const input = document.createElement('input');
-                input.type = 'text';
-                input.id = note.field;
-                input.name = note.field;
-                input.placeholder = 'Enter plan notes';
-                input.value = kept[note.field] || '';
-                if (EV_PLAN_NOTE_FIELDS.indexOf(note.field) !== -1) {
-                    input.setAttribute('data-ev-field', '1');
-                }
-                group.appendChild(label);
-                group.appendChild(input);
-                host.appendChild(group);
-            });
+            function fillHost(host, items, titleText) {
+                if (!host || !items.length) return;
+                const title = document.createElement('h3');
+                title.className = 'form-section-title';
+                title.textContent = titleText;
+                host.appendChild(title);
+                const note = document.createElement('p');
+                note.className = 'section-note';
+                note.textContent = 'Type the limitation for each row.';
+                host.appendChild(note);
+                items.forEach(function (item) {
+                    const hidden = document.getElementById(item.field);
+                    if (hidden && hidden.type === 'hidden') hidden.remove();
+                    const group = document.createElement('div');
+                    group.className = 'form-group';
+                    const label = document.createElement('label');
+                    label.htmlFor = item.field;
+                    label.textContent = item.label;
+                    const input = document.createElement('input');
+                    input.type = 'text';
+                    input.id = item.field;
+                    input.name = item.field;
+                    input.placeholder = 'Enter plan notes';
+                    input.value = kept[item.field] || '';
+                    if (EV_PLAN_NOTE_FIELDS.indexOf(item.field) !== -1) {
+                        input.setAttribute('data-ev-field', '1');
+                    }
+                    group.appendChild(label);
+                    group.appendChild(input);
+                    host.appendChild(group);
+                });
+            }
+            fillHost(
+                evHost,
+                list.filter(function (item) {
+                    return EV_PLAN_NOTE_FIELDS.indexOf(item.field) !== -1;
+                }),
+                'Plan notes'
+            );
+            fillHost(
+                bvHost,
+                list.filter(function (item) {
+                    return EV_PLAN_NOTE_FIELDS.indexOf(item.field) === -1;
+                }),
+                'Plan notes'
+            );
             manifest.value = JSON.stringify(list);
             updateProcessButton();
         }
@@ -4105,8 +4181,8 @@ def render_page(values, error=""):
 
     return render_template_string(
         PAGE_TEMPLATE,
-        fields=FORM_FIELDS,
-        optional_sections=OPTIONAL_FIELD_SECTIONS,
+        ev_sections=EV_FIELD_SECTIONS,
+        bv_sections=BV_FIELD_SECTIONS,
         pdf_only_fields=PDF_ONLY_FIELDS,
         date_fields=DATE_FIELD_KEYS,
         ev_field_keys=EV_FORM_FIELD_KEYS,
