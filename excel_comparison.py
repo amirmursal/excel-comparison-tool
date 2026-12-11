@@ -7376,8 +7376,9 @@ def _imagen_row_pdf_response(as_attachment, variant="bv"):
         imagen_row_form.values_from_form(request.form),
         request.form,
     )
+    source = imagen_row_form.pdf_source_from_form(request.form)
     missing = (
-        imagen_row_form.missing_ev_fields(values)
+        imagen_row_form.missing_ev_fields(values, source)
         if variant == "ev"
         else imagen_row_form.missing_required_fields(values)
     )

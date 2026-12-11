@@ -2152,6 +2152,26 @@ def _metlife_mailing_address(text):
     return _clean_extracted(address)
 
 
+def _metlife_help_phone(text):
+    """Numeric phone in parentheses after Phone: in We're here to help.
+
+    "Phone: 1-877-MET-DDS9 (1-877-638-3379)" becomes "1-877-638-3379".
+    """
+    compact = re.sub(r"\s+", " ", str(text or ""))
+    help_at = re.search(r"we.re here to help", compact, re.IGNORECASE)
+    if not help_at:
+        return ""
+    window = compact[help_at.end():help_at.end() + 600]
+    match = re.search(
+        r"Phone\s*:\s*[^()]{0,40}\(\s*([^)]+?)\s*\)",
+        window,
+        re.IGNORECASE,
+    )
+    if not match:
+        return ""
+    return _clean_extracted(match.group(1))
+
+
 def _metlife_employer_group(page_word_lists):
     """Employer name and group number under Employer / Group #.
 
@@ -4280,6 +4300,10 @@ def extract_metlife_fields_from_pdf_bytes(pdf_bytes):
     address = _metlife_mailing_address(text)
     if address:
         found["insurance_mailing_address"] = address
+    help_phone = _metlife_help_phone(text)
+    found["insurance_company_phone"] = (
+        f"MetLife, {help_phone}" if help_phone else "MetLife"
+    )
     group_name, group_number = _metlife_employer_group(page_word_lists)
     if group_name:
         found["group_name"] = group_name
@@ -5146,14 +5170,18 @@ def missing_required_fields(values):
     ]
 
 
-def missing_ev_fields(values):
-    """Labels for one-page EV inputs that are still blank."""
+def missing_ev_fields(values, source=""):
+    """Labels for one-page EV inputs that are still blank.
+
+    MetLife does not require Plan ID.
+    """
     labels = dict(FORM_FIELDS + OPTIONAL_FORM_FIELDS)
     values = values or {}
+    skip = {"plan_id"} if source == PDF_SOURCE_METLIFE else set()
     return [
         labels.get(key, key)
         for key in EV_FORM_FIELD_KEYS
-        if not str(values.get(key) or "").strip()
+        if key not in skip and not str(values.get(key) or "").strip()
     ]
 
 
@@ -5193,7 +5221,7 @@ def _manual_keys(values):
 def build_output_pdf_bytes(values, variant="bv"):
     """Build bordered Imagen form PDF (label + value / Percentage + Limitations).
 
-    variant "ev" stops after Age Limit on Sealants and then adds Verified By
+    variant "ev" stops after Ortho LTM Remaining and then adds Verified By
     and Date Verified.
     """
     from reportlab.lib import colors
@@ -5369,8 +5397,11 @@ def build_output_pdf_bytes(values, variant="bv"):
         label_value_row("Group Name", key="group_name"),
         label_value_row("Group Number", key="group_number"),
         label_value_row("Provider Network Status", key="provider_network_status"),
-        label_value_row("Coordination of Benefits", key="coordination_of_benefits"),
     ]
+    if not ev:
+        personal_rows.append(
+            label_value_row("Coordination of Benefits", key="coordination_of_benefits")
+        )
     benefit_rows = [
         section_header("Benefit Breakdown"),
         label_value_row("Effective Date of Plan", key="effective_date_of_plan"),
@@ -5381,15 +5412,20 @@ def build_output_pdf_bytes(values, variant="bv"):
         label_value_row("Individual Deductible Remaining", key="individual_deductible_met"),
         label_value_row("Family Deductible", key="family_deductible"),
         label_value_row("Family Deductible Remaining", key="family_deductible_met"),
-        label_value_row(
-            "Deductible Applies to: Prev/Basic/Major/Ortho",
-            key="deductible_applies_to",
-            ),
+    ]
+    if not ev:
+        benefit_rows.append(
+            label_value_row(
+                "Deductible Applies to: Prev/Basic/Major/Ortho",
+                key="deductible_applies_to",
+            )
+        )
+    benefit_rows.append(
         label_value_row(
             "Does Max Apply to Preventative",
             key="preventative_subject_to_annual_max",
-            ),
-    ]
+        )
+    )
     coverage_rows = [
         section_header("Coverage Percentage & Limitations"),
         label_value_row("Preventative", key="preventative"),
@@ -5398,15 +5434,20 @@ def build_output_pdf_bytes(values, variant="bv"):
         label_value_row("Endo", key="endo"),
         label_value_row("Perio", key="perio"),
         label_value_row("Oral Surgery", key="oral_surgery"),
-        label_value_row(
-            "Missing Tooth Clause? Y/N Notes",
-            key="missing_tooth_clause",
-        ),
+    ]
+    if not ev:
+        coverage_rows.append(
+            label_value_row(
+                "Missing Tooth Clause? Y/N Notes",
+                key="missing_tooth_clause",
+            )
+        )
+    coverage_rows.append(
         label_value_row(
             "Waiting Periods? Y/N – Which procedures?",
             key="waiting_periods",
-            ),
-    ]
+        )
+    )
     bone_graft_from_note = (
         str(values.get("bone_graft_d7953_source") or "").strip().lower() == "note"
     )
@@ -5602,10 +5643,12 @@ def build_output_pdf_bytes(values, variant="bv"):
             frequencies_rows.append([cell(category), cell(""), cell(note_text, bold=True)])
     if ev:
         # Header, subheader, and procedure rows through Age Limit on Sealants.
-        frequencies_rows = frequencies_rows[:13]
-        frequencies_rows.append([cell("Verified By"), value_cell("verified_by"), ""])
-        frequencies_rows.append([cell("Date Verified"), value_cell("date_verified"), ""])
-        orthodontics_rows = []
+        # FMX/Pano Shared freq is omitted from the EV file.
+        frequencies_rows = frequencies_rows[:5] + frequencies_rows[6:13]
+        # Section header, Orthodontics coverage, Age Limits, Lifetime Max, LTM Remaining.
+        orthodontics_rows = orthodontics_rows[:5]
+        orthodontics_rows.append([cell("Verified By"), value_cell("verified_by"), ""])
+        orthodontics_rows.append([cell("Date Verified"), value_cell("date_verified"), ""])
     table_data = (
         personal_rows
         + benefit_rows
@@ -5627,14 +5670,17 @@ def build_output_pdf_bytes(values, variant="bv"):
     frequencies_subheader_row = frequencies_start + 1
     if ev:
         frequencies_merged_value_rows = [
-            frequencies_start + 5,  # FMX/Pano Shared freq? Yes/No
-            frequencies_start + 10,  # Age Limit on Fluoride?
-            frequencies_start + 12,  # Age Limit on Sealants
-            frequencies_start + 13,  # Verified By
-            frequencies_start + 14,  # Date Verified
+            frequencies_start + 9,  # Age Limit on Fluoride?
+            frequencies_start + 11,  # Age Limit on Sealants
         ]
         frequencies_full_span_rows = []
-        history_value_span_rows = []
+        history_value_span_rows = [
+            orthodontics_start + 2,  # Age Limits
+            orthodontics_start + 3,  # Ortho Lifetime Max
+            orthodontics_start + 4,  # Ortho LTM Remaining
+            orthodontics_start + 5,  # Verified By
+            orthodontics_start + 6,  # Date Verified
+        ]
     else:
         # Ortho Deductible is offset 5; History header is the next row.
         orthodontics_history_header_row = orthodontics_start + 6
@@ -5692,8 +5738,9 @@ def build_output_pdf_bytes(values, variant="bv"):
         ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ("LEFTPADDING", (1, 0), (1, -1), 2),
         ("RIGHTPADDING", (1, 0), (1, -1), 2),
-        ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        # EV adds the Orthodontics rows and still has to fit on one page.
+        ("TOPPADDING", (0, 0), (-1, -1), 1 if ev else 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 1 if ev else 2),
         ("BOX", (0, 0), (-1, -1), 1, border),
         ("INNERGRID", (0, 0), (-1, -1), 1, border),
         ("BACKGROUND", (0, 0), (-1, -1), colors.white),
@@ -6262,10 +6309,19 @@ PAGE_TEMPLATE = """
             return form.querySelectorAll('input[type="text"]');
         }
 
+        function fieldIsRequired(input) {
+            const source = document.getElementById('pdf_source');
+            if (input && input.id === 'plan_id' && source && source.value === 'metlife') {
+                return false;
+            }
+            return true;
+        }
+
         function textFieldsAreFilled(scope) {
             const fields = fieldsForScope(scope || 'bv');
             if (!fields.length) return false;
             return Array.prototype.every.call(fields, function (input) {
+                if (!fieldIsRequired(input)) return true;
                 return String(input.value || '').trim() !== '';
             });
         }
@@ -6287,7 +6343,7 @@ PAGE_TEMPLATE = """
             form.querySelectorAll('input[type="text"]').forEach(function (input) {
                 const evField = input.hasAttribute('data-ev-field');
                 const inScope = active !== 'ev' || evField;
-                const empty = inScope && String(input.value || '').trim() === '';
+                const empty = fieldIsRequired(input) && inScope && String(input.value || '').trim() === '';
                 const group = input.closest('.form-group');
                 const dateWrap = input.closest('.date-field');
                 input.classList.toggle('field-invalid', empty && !dateWrap && !evField);
@@ -6453,13 +6509,41 @@ PAGE_TEMPLATE = """
 
         const payerLinkInput = document.getElementById('pms_payer_link');
         let payerLinkFrozen = false;
+        let payerBeforeMetlife = null;
         function rememberLinkPayer() {
             if (payerLinkFrozen || !payerLinkInput) return;
+            const source = document.getElementById('pdf_source');
+            if (
+                source && source.value === 'metlife' &&
+                payerBeforeMetlife !== null &&
+                String(payerBeforeMetlife).trim()
+            ) {
+                return;
+            }
             const payer = document.getElementById('pms_payer');
             if (payer) payerLinkInput.value = payer.value;
         }
         const payerField = document.getElementById('pms_payer');
         if (payerField) payerField.addEventListener('input', rememberLinkPayer);
+
+        function applySourcePayer(sourceValue) {
+            const payer = document.getElementById('pms_payer');
+            if (!payer) return;
+            if (sourceValue === 'metlife') {
+                if (payerBeforeMetlife === null) payerBeforeMetlife = payer.value;
+                if (payerLinkInput && !String(payerLinkInput.value || '').trim()) {
+                    payerLinkInput.value = 'MetLife';
+                }
+                payer.value = 'MetLife';
+                updateProcessButton();
+                return;
+            }
+            if (payerBeforeMetlife !== null) {
+                payer.value = payerBeforeMetlife;
+                payerBeforeMetlife = null;
+                updateProcessButton();
+            }
+        }
 
         function setPayerPdfNote(message) {
             const note = document.getElementById('pms-payer-pdf-note');
@@ -6598,6 +6682,7 @@ PAGE_TEMPLATE = """
         document.getElementById('pdf_source').addEventListener('change', function () {
             clearPdfFilledFields();
             document.getElementById('pdf').disabled = !this.value;
+            applySourcePayer(this.value);
         });
 
         document.getElementById('pdf').addEventListener('change', fillUploadedPdfNow);

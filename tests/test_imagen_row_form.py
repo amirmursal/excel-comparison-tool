@@ -3084,6 +3084,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertIn('id="patient_name"', html)
         self.assertIn('id="pms-payer-pdf-note"', html)
         self.assertIn('name="pms_payer_link" value="Aetna"', html)
+        self.assertIn("payer.value = 'MetLife'", html)
         self.assertIn("readonly", html)
         self.assertIn('id="process-btn" disabled', html)
         self.assertIn("Process BV form", html)
@@ -3260,12 +3261,22 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(len(pages), 1)
         self.assertIn("Age Limit on Sealants", text)
         self.assertIn("15", text)
-        self.assertLess(text.index("Age Limit on Sealants"), text.index("Verified By"))
+        self.assertLess(text.index("Age Limit on Sealants"), text.index("Orthodontics"))
+        self.assertLess(text.index("Orthodontics"), text.index("Age Limits"))
+        self.assertLess(text.index("Age Limits"), text.index("Ortho Lifetime Max"))
+        self.assertLess(text.index("Ortho Lifetime Max"), text.index("Ortho LTM Remaining"))
+        self.assertLess(text.index("Ortho LTM Remaining"), text.index("Verified By"))
         self.assertLess(text.index("Verified By"), text.index("Date Verified"))
         self.assertIn("Agent Smith", text)
         self.assertIn("11/28/2026", text)
         self.assertNotIn("Perm Molars only?", text)
-        self.assertNotIn("Orthodontics", text)
+        self.assertNotIn("Ortho Deductible", text)
+        self.assertNotIn("History", text)
+        self.assertIn("FMX/Pano Frequency", text)
+        self.assertNotIn("FMX/Pano Shared freq?", text)
+        self.assertNotIn("Coordination of Benefits", text)
+        self.assertNotIn("Deductible Applies to:", text)
+        self.assertNotIn("Missing Tooth Clause?", text)
 
     def test_process_ev_rejects_blank_page_fields(self):
         response = self.client.post("/imagen-row/process-ev", data={})
@@ -3276,6 +3287,22 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertIn("Ortho Lifetime Max", payload["error"])
         self.assertIn("Ortho LTM Remaining", payload["error"])
         self.assertIn("Verified By", payload["error"])
+        self.assertIn("Plan ID", payload["error"])
+        filled = {key: "x" for key in imagen_row_form.EV_FORM_FIELD_KEYS}
+        filled["plan_id"] = ""
+        filled["pdf_source"] = "metlife"
+        filled["patient_name"] = "Jane Doe"
+        filled["pms_payer"] = "Aetna"
+        filled["appointment_date"] = "10/06/2026"
+        filled["effective_date_of_plan"] = "01/01/2026"
+        filled["date_verified"] = "11/28/2026"
+        allowed = self.client.post("/imagen-row/process-ev", data=filled)
+        self.assertEqual(allowed.status_code, 200)
+        denticon = dict(filled)
+        denticon["pdf_source"] = "denticon"
+        rejected = self.client.post("/imagen-row/process-ev", data=denticon)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("Plan ID", rejected.get_json()["error"])
 
     def test_preview_returns_inline_pdf(self):
         data = {key: "x" for key in imagen_row_form.FORM_FIELD_KEYS}
@@ -3579,6 +3606,17 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "P.O. Box 981282, El Paso TX, 79998",
         )
         self.assertEqual(imagen_row_form._metlife_mailing_address("no claims line"), "")
+        self.assertEqual(
+            imagen_row_form._metlife_help_phone(
+                "We’re here to help Fax to: 1-859-389-6505 | "
+                "Phone: 1-877-MET-DDS9 (1-877-638-3379)"
+            ),
+            "1-877-638-3379",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_help_phone("Phone: (1-877-638-3379)"),
+            "",
+        )
         pages = [
             [
                 {"text": "Start", "x0": 737, "x1": 768, "top": 650},
@@ -4783,7 +4821,12 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         page.drawString(72, 700, "We’re here to help")
         page.drawString(
             72,
-            680,
+            660,
+            "Fax to: 1-859-389-6505 | Phone: 1-877-MET-DDS9 (1-877-638-3379)",
+        )
+        page.drawString(
+            72,
+            640,
             "Mail Claims to: MetLife Dental Claims, P.O. Box 981282, El Paso TX, 79998",
         )
         page.save()
@@ -4805,7 +4848,12 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "P.O. Box 981282, El Paso TX, 79998",
         )
         self.assertEqual(payload["values"]["payer_id"], "65978")
+        self.assertEqual(
+            payload["values"]["insurance_company_phone"],
+            "MetLife, 1-877-638-3379",
+        )
         self.assertIn("Insurance Mailing Address", payload["updated"])
+        self.assertIn("Insurance Company/Phone #", payload["updated"])
         self.assertIn("Payer ID #", payload["updated"])
 
     def test_extract_pdf_rejects_a_different_patient_file(self):
