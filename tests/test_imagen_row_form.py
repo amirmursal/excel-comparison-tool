@@ -156,6 +156,25 @@ Periodic Exams (D0120) 2 per year
             address["carrier_phone"],
             "800-332-0366",
         )
+        self.assertEqual(address["pms_payer"], "UCCI INN")
+        self.assertEqual(
+            imagen_row_form.pms_payer_pdf_notice(
+                "DD Michigan", "UCCI INN", imagen_row_form.PDF_SOURCE_DENTICON
+            ),
+            "DD Michigan insurance is different from actual pdf data",
+        )
+        self.assertEqual(
+            imagen_row_form.pms_payer_pdf_notice(
+                "ucci   inn", "UCCI INN", imagen_row_form.PDF_SOURCE_DENTICON
+            ),
+            "",
+        )
+        self.assertEqual(
+            imagen_row_form.pms_payer_pdf_notice(
+                "DD Michigan", "UCCI INN", imagen_row_form.PDF_SOURCE_METLIFE
+            ),
+            "",
+        )
         group_name = imagen_row_form._group_name_from_employer(
             [
                 [
@@ -3063,6 +3082,8 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertIn('id="edit-filled-btn"', html)
         self.assertIn("Edit filled fields", html)
         self.assertIn('id="patient_name"', html)
+        self.assertIn('id="pms-payer-pdf-note"', html)
+        self.assertIn('name="pms_payer_link" value="Aetna"', html)
         self.assertIn("readonly", html)
         self.assertIn('id="process-btn" disabled', html)
         self.assertIn("Process BV form", html)
@@ -3477,6 +3498,62 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertNotIn("patient_name", payload["updated"])
         self.assertEqual(payload["values"]["patient_dob"], "01/15/2010")
         self.assertEqual(payload["values"]["pms_payer"], "Aetna")
+        self.assertEqual(payload["pms_payer_notice"], "")
+
+    def test_denticon_carrier_payer_mismatch_is_reported(self):
+        from reportlab.lib.pagesizes import letter
+        from reportlab.pdfgen import canvas
+
+        labeled = io.BytesIO()
+        page = canvas.Canvas(labeled, pagesize=letter)
+        page.drawString(40, 700, "Carrier")
+        page.drawString(300, 700, "Employer")
+        page.drawString(40, 682, "ID#: 1537")
+        page.drawString(40, 664, "UCCI INN")
+        page.drawString(40, 646, "PO Box 69421")
+        page.drawString(40, 628, "Harrisburg, PA 17106")
+        page.drawString(40, 610, "800-332-0366")
+        page.save()
+        response = self.client.post(
+            "/imagen-row/extract-pdf",
+            data={
+                "patient_name": "Jane Doe",
+                "pms_payer": "DD Michigan",
+                "pdf_source": "denticon",
+                "pdf": (io.BytesIO(labeled.getvalue()), "Jane Doe - DD Michigan.pdf"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["values"]["pms_payer"], "UCCI INN")
+        self.assertEqual(
+            payload["values"]["insurance_company_phone"],
+            "UCCI INN, 800-332-0366",
+        )
+        self.assertEqual(
+            payload["pms_payer_notice"],
+            "DD Michigan insurance is different from actual pdf data",
+        )
+        self.assertIn("(PMS) Payer", payload["updated"])
+        again = self.client.post(
+            "/imagen-row/extract-pdf",
+            data={
+                "patient_name": "Jane Doe",
+                "pms_payer": "UCCI INN",
+                "pms_payer_link": "DD Michigan",
+                "pdf_source": "denticon",
+                "pdf": (io.BytesIO(labeled.getvalue()), "Jane Doe - DD Michigan.pdf"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(again.status_code, 200)
+        again_payload = again.get_json()
+        self.assertEqual(again_payload["values"]["pms_payer"], "UCCI INN")
+        self.assertEqual(
+            again_payload["pms_payer_notice"],
+            "DD Michigan insurance is different from actual pdf data",
+        )
 
     def test_extract_pdf_requires_a_source(self):
         response = self.client.post(

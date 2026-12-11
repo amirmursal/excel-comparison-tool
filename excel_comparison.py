@@ -7330,10 +7330,13 @@ def imagen_row_extract_pdf():
     if not filename.endswith(".pdf"):
         return jsonify({"error": "Please upload a PDF"}), 400
     current = imagen_row_form.values_from_form(request.form)
+    link_payer = imagen_row_form.payer_named_on_the_link(
+        request.form, current.get("pms_payer")
+    )
     name_error = imagen_row_form.upload_pdf_name_error(
         pdf.filename,
         current.get("patient_name"),
-        current.get("pms_payer"),
+        link_payer,
     )
     if name_error:
         return jsonify({"error": name_error}), 400
@@ -7353,11 +7356,17 @@ def imagen_row_extract_pdf():
         return jsonify({"error": "No text found in PDF. Fill the form manually."}), 400
     plan_notes = extracted.pop("_plan_notes", [])
     filled, updates = imagen_row_form.fill_missing_fields(current, extracted)
+    pdf_payer = extracted.pop("_denticon_carrier_payer", "")
     return jsonify(
         {
             "values": filled,
             "updated": imagen_row_form.updated_field_labels(updates),
             "plan_notes": plan_notes,
+            "pms_payer_notice": imagen_row_form.pms_payer_pdf_notice(
+                link_payer,
+                pdf_payer,
+                source,
+            ),
         }
     )
 

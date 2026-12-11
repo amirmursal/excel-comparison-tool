@@ -379,6 +379,13 @@ def pdf_source_from_form(form):
     return ""
 
 
+def payer_named_on_the_link(form, current_payer):
+    """The upload name uses the link payer, not the carrier name written later."""
+    if form is not None and "pms_payer_link" in form:
+        return form.get("pms_payer_link")
+    return current_payer
+
+
 def upload_pdf_name_error(filename, patient_name, pms_payer):
     """Error when the upload name is not '<Patient Name> - <(PMS) Payer>.pdf'."""
     patient = _pdf_name_part(patient_name)
@@ -913,11 +920,28 @@ def _looks_like_phone(text):
     )
 
 
-def _carrier_column_values(page_word_lists):
-    """Carrier column: skip the first two lines, then split address and phone.
+_PO_BOX_LINE_RE = re.compile(r"^p\.?\s*o\.?\s*box\b", re.IGNORECASE)
+_CARRIER_ID_LINE_RE = re.compile(r"^id\s*#", re.IGNORECASE)
 
-    The last line, when it is a phone number, is returned on its own. The
-    insurance company name comes from the PMS payer, not this column.
+
+def _carrier_payer_before_po_box(lines):
+    """Carrier lines above the PO Box, without the ID# line, are the payer."""
+    payer_lines = []
+    for text in lines or []:
+        if _PO_BOX_LINE_RE.match(text):
+            break
+        if _CARRIER_ID_LINE_RE.match(text):
+            continue
+        payer_lines.append(text)
+    if not payer_lines or not any(_PO_BOX_LINE_RE.match(text) for text in lines or []):
+        return ""
+    return _clean_extracted(" ".join(payer_lines))
+
+
+def _carrier_column_values(page_word_lists):
+    """Carrier column: name before the PO Box, then address and phone.
+
+    The last line, when it is a phone number, is returned on its own.
     """
     for words in page_word_lists or []:
         carrier = None
@@ -958,12 +982,32 @@ def _carrier_column_values(page_word_lists):
         address_lines = body[:-1] if phone else body
         address = _clean_extracted(", ".join(address_lines))
         phone = _clean_extracted(phone)
-        if address or phone:
+        payer = _carrier_payer_before_po_box(kept)
+        if address or phone or payer:
             return {
                 "insurance_mailing_address": address,
                 "carrier_phone": phone,
+                "pms_payer": payer,
             }
     return {}
+
+
+def _payer_names_match(left, right):
+    def normalize(value):
+        return re.sub(r"\s+", " ", str(value or "").strip()).casefold()
+
+    return bool(normalize(left)) and normalize(left) == normalize(right)
+
+
+def pms_payer_pdf_notice(link_value, pdf_value, source):
+    """Message when a Denticon PDF payer differs from the link payer."""
+    if source != PDF_SOURCE_DENTICON:
+        return ""
+    link_value = str(link_value or "").strip()
+    pdf_value = str(pdf_value or "").strip()
+    if not link_value or not pdf_value or _payer_names_match(link_value, pdf_value):
+        return ""
+    return f"{link_value} insurance is different from actual pdf data"
 
 
 def _group_name_from_employer(page_word_lists):
@@ -4544,6 +4588,9 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
         found["insurance_mailing_address"] = carrier_values["insurance_mailing_address"]
     if carrier_values.get("carrier_phone"):
         found["carrier_phone"] = carrier_values["carrier_phone"]
+    if carrier_values.get("pms_payer"):
+        found["pms_payer"] = carrier_values["pms_payer"]
+        found["_denticon_carrier_payer"] = carrier_values["pms_payer"]
     if not found.get("group_name"):
         group_name = _group_name_from_employer(page_word_lists)
         if group_name:
@@ -5060,6 +5107,11 @@ def fill_missing_fields(current_values, extracted_values):
             updates[key] = extracted
         else:
             filled[key] = ""
+    pdf_payer = str((extracted_values or {}).get("_denticon_carrier_payer") or "").strip()
+    if pdf_payer:
+        if filled.get("pms_payer") != pdf_payer:
+            updates["pms_payer"] = pdf_payer
+        filled["pms_payer"] = pdf_payer
     phone = str((extracted_values or {}).get("carrier_phone") or "").strip()
     payer = str(filled.get("pms_payer") or "").strip()
     if phone and not str(filled.get("insurance_company_phone") or "").strip():
@@ -5826,6 +5878,11 @@ PAGE_TEMPLATE = """
         .field-error.ev-question {
             color: #8a6a00;
         }
+        .payer-mismatch {
+            margin: 6px 0 0;
+            color: #b71c1c;
+            font-size: 0.85em;
+        }
         .date-field {
             position: relative;
             display: flex;
@@ -6076,6 +6133,9 @@ PAGE_TEMPLATE = """
                             <div class="form-group">
                                 <label for="{{ key }}">{{ label }}</label>
                                 {{ field_input(key) }}
+                                {% if key == 'pms_payer' %}
+                                <p id="pms-payer-pdf-note" class="payer-mismatch" hidden></p>
+                                {% endif %}
                             </div>
                             {% endfor %}
                             {% endfor %}
@@ -6102,6 +6162,7 @@ PAGE_TEMPLATE = """
                     </section>
                     <input type="hidden" id="plan_note_manifest" name="plan_note_manifest" value="[]">
                     <input type="hidden" id="manual_fields" name="manual_fields" value="[]">
+                    <input type="hidden" id="pms_payer_link" name="pms_payer_link" value="{{ values.get('pms_payer', '') }}">
                     <div class="form-footer">
                         <div class="upload-box">
                             <div class="form-group">
@@ -6390,13 +6451,33 @@ PAGE_TEMPLATE = """
             return mismatch;
         }
 
+        const payerLinkInput = document.getElementById('pms_payer_link');
+        let payerLinkFrozen = false;
+        function rememberLinkPayer() {
+            if (payerLinkFrozen || !payerLinkInput) return;
+            const payer = document.getElementById('pms_payer');
+            if (payer) payerLinkInput.value = payer.value;
+        }
+        const payerField = document.getElementById('pms_payer');
+        if (payerField) payerField.addEventListener('input', rememberLinkPayer);
+
+        function setPayerPdfNote(message) {
+            const note = document.getElementById('pms-payer-pdf-note');
+            if (!note) return;
+            const text = String(message || '').trim();
+            note.textContent = text;
+            note.hidden = !text;
+        }
+
         async function fillFromUploadedPdf() {
             const pdfInput = document.getElementById('pdf');
             if (!pdfInput.files.length) {
                 renderPlanNoteFields([]);
+                setPayerPdfNote('');
                 return { ok: true, updated: [], planNotes: [] };
             }
             const data = new FormData(form);
+            rememberLinkPayer();
             data.set('pdf', pdfInput.files[0]);
             showStatus('Reading PDF…', 'info');
             try {
@@ -6404,9 +6485,11 @@ PAGE_TEMPLATE = """
                 const payload = await res.json();
                 if (!res.ok) {
                     showStatus(payload.error || 'Could not read PDF.', 'error');
+                    setPayerPdfNote('');
                     return { ok: false, updated: [], planNotes: [] };
                 }
                 const values = payload.values || {};
+                payerLinkFrozen = true;
                 Object.keys(values).forEach(function (key) {
                     const input = document.getElementById(key);
                     if (!input || input.type === 'date') return;
@@ -6423,10 +6506,12 @@ PAGE_TEMPLATE = """
                     }
                 });
                 renderPlanNoteFields(payload.plan_notes || []);
+                setPayerPdfNote(payload.pms_payer_notice || '');
                 updateProcessButton();
                 return { ok: true, updated: payload.updated || [], planNotes: payload.plan_notes || [] };
             } catch (err) {
                 showStatus('Could not read PDF.', 'error');
+                setPayerPdfNote('');
                 return { ok: false, updated: [], planNotes: [] };
             }
         }
@@ -6436,16 +6521,19 @@ PAGE_TEMPLATE = """
             if (!pdfInput.files.length) {
                 renderPlanNoteFields([]);
                 clearFieldValidation();
+                setPayerPdfNote('');
                 return;
             }
             const selected = pdfInput.files[0];
+            rememberLinkPayer();
             const nameError = uploadPdfNameError(
                 selected.name,
                 document.getElementById('patient_name').value,
-                document.getElementById('pms_payer').value
+                payerLinkInput ? payerLinkInput.value : document.getElementById('pms_payer').value
             );
             if (nameError) {
                 pdfInput.value = '';
+                setPayerPdfNote('');
                 showStatus(nameError, 'error');
                 return;
             }
@@ -6497,6 +6585,7 @@ PAGE_TEMPLATE = """
             });
             pdfFilledKeys.clear();
             syncManualFields();
+            setPayerPdfNote('');
             const graftSource = document.getElementById('bone_graft_d7953_source');
             if (graftSource) graftSource.value = '';
             renderPlanNoteFields([]);
