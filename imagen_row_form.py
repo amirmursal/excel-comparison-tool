@@ -31,7 +31,6 @@ PERSONAL_DETAIL_FORM_FIELDS = (
     ("group_name", "Group Name"),
     ("group_number", "Group Number"),
     ("provider_network_status", "Provider Network Status"),
-    ("coordination_of_benefits", "Coordination of Benefits"),
 )
 BENEFIT_DETAIL_FORM_FIELDS = (
     ("effective_date_of_plan", "Effective Date of Plan"),
@@ -42,10 +41,6 @@ BENEFIT_DETAIL_FORM_FIELDS = (
     ("annual_max_remaining", "Annual Max Remaining"),
     ("individual_deductible_met", "Individual Deductible Remaining"),
     ("family_deductible_met", "Family Deductible Remaining"),
-    (
-        "deductible_applies_to",
-        "Deductible Applies to: Prev/Basic/Major/Ortho",
-    ),
     (
         "preventative_subject_to_annual_max",
         "Does Max Apply to Preventative",
@@ -58,7 +53,6 @@ COVERAGE_DETAIL_FORM_FIELDS = (
     ("endo", "Endo"),
     ("perio", "Perio"),
     ("oral_surgery", "Oral Surgery"),
-    ("missing_tooth_clause", "Missing Tooth Clause? Y/N"),
     ("waiting_periods", "Waiting Periods? Y/N – Which procedures?"),
 )
 # Written straight into the PDF. Not shown as form inputs.
@@ -118,8 +112,6 @@ PDF_ONLY_FIELDS = (
     ("nightguard_d9944", "D9944 Occlusal Guard/Limitation"),
     ("nightguard_d9944_limitations", "D9944 Occlusal Guard Limitations"),
     ("orthodontics_coverage", "Orthodontics"),
-    ("ortho_age_limits", "Age Limits"),
-    ("ortho_lifetime_max", "Ortho Lifetime Max"),
     ("ortho_deductible", "Ortho Deductible"),
 )
 # Output-PDF rows that can take a typed note. A category is ignored unless it
@@ -198,7 +190,6 @@ _PLAN_NOTE_TARGETS = {
 # These output rows never get a typed plan-note field.
 _PLAN_NOTE_NO_TEXT_FIELD = {"orthodontics"}
 EV_FREQUENCY_FORM_FIELDS = (
-    ("fmx_pano_shared_freq", "FMX/Pano Shared freq? Yes/No"),
     ("age_limit_fluoride", "Age Limit on Fluoride?"),
     ("age_limit_sealants", "Age Limit on Sealants"),
 )
@@ -218,6 +209,8 @@ BV_FREQUENCY_FORM_FIELDS = (
 )
 FREQUENCY_DETAIL_FORM_FIELDS = EV_FREQUENCY_FORM_FIELDS + BV_FREQUENCY_FORM_FIELDS
 ORTHO_DETAIL_FORM_FIELDS = (
+    ("ortho_age_limits", "Age Limits"),
+    ("ortho_lifetime_max", "Ortho Lifetime Max"),
     ("ortho_ltm_remaining", "Ortho LTM Remaining"),
 )
 BV_HISTORY_FORM_FIELDS = (
@@ -238,20 +231,32 @@ EV_FIELD_SECTIONS = (
     ("Benefit Breakdown", BENEFIT_DETAIL_FORM_FIELDS),
     ("Coverage", COVERAGE_DETAIL_FORM_FIELDS),
     ("Frequencies", EV_FREQUENCY_FORM_FIELDS),
+    ("Orthodontics", ORTHO_DETAIL_FORM_FIELDS),
     ("Verification", EV_VERIFICATION_FORM_FIELDS),
 )
+BV_REQUIRED_FORM_FIELDS = (
+    ("coordination_of_benefits", "Coordination of Benefits"),
+    (
+        "deductible_applies_to",
+        "Deductible Applies to: Prev/Basic/Major/Ortho",
+    ),
+    ("missing_tooth_clause", "Missing Tooth Clause? Y/N"),
+    ("fmx_pano_shared_freq", "FMX/Pano Shared freq? Yes/No"),
+)
 BV_FIELD_SECTIONS = (
+    ("", BV_REQUIRED_FORM_FIELDS),
     ("Frequencies", BV_FREQUENCY_FORM_FIELDS),
-    ("Orthodontics", ORTHO_DETAIL_FORM_FIELDS),
     ("History", BV_HISTORY_FORM_FIELDS),
 )
-# History is typed on the form. PDF notes and labels must not fill these.
+# History is bold only when someone types it. Verification stays typed.
 HISTORY_MANUAL_FIELD_KEYS = tuple(key for key, _label in DETAIL_FORM_FIELDS)
+HISTORY_PDF_FIELD_KEYS = tuple(key for key, _label in BV_HISTORY_FORM_FIELDS)
 
 OPTIONAL_FIELD_SECTIONS = (
     ("Personal Information", PERSONAL_DETAIL_FORM_FIELDS),
     ("Benefit Breakdown", BENEFIT_DETAIL_FORM_FIELDS),
     ("Coverage", COVERAGE_DETAIL_FORM_FIELDS),
+    ("", BV_REQUIRED_FORM_FIELDS),
     ("Frequencies", FREQUENCY_DETAIL_FORM_FIELDS),
     ("Orthodontics", ORTHO_DETAIL_FORM_FIELDS),
     ("History", DETAIL_FORM_FIELDS),
@@ -276,9 +281,11 @@ EV_FORM_FIELD_KEYS = FORM_FIELD_KEYS + tuple(
         + COVERAGE_DETAIL_FORM_FIELDS
     )
 ) + (
-    "fmx_pano_shared_freq",
     "age_limit_fluoride",
     "age_limit_sealants",
+    "ortho_age_limits",
+    "ortho_lifetime_max",
+    "ortho_ltm_remaining",
     "verified_by",
     "date_verified",
 )
@@ -351,6 +358,25 @@ def _pdf_stem_matches(stem, patient, payer):
         return False
     rest = rest.lstrip(" -")
     return rest == payer or rest.endswith(" " + payer)
+
+
+PDF_SOURCE_DENTICON = "denticon"
+PDF_SOURCE_METLIFE = "metlife"
+PDF_SOURCE_CHOICES = (
+    (PDF_SOURCE_DENTICON, "Other (Denticon)"),
+    (PDF_SOURCE_METLIFE, "MetLife"),
+)
+
+
+def pdf_source_from_form(form):
+    """Selected upload format. Empty until the user picks a dropdown value."""
+    raw = ""
+    if form is not None and hasattr(form, "get"):
+        raw = form.get("pdf_source")
+    key = str(raw or "").strip().lower()
+    if key in {PDF_SOURCE_DENTICON, PDF_SOURCE_METLIFE}:
+        return key
+    return ""
 
 
 def upload_pdf_name_error(filename, patient_name, pms_payer):
@@ -822,7 +848,31 @@ def _read_pdf_text_and_words(pdf_bytes):
         with pdfplumber.open(tmp_path) as pdf:
             for page in pdf.pages:
                 pages.append(page.extract_text() or "")
-                page_word_lists.append(page.extract_words() or [])
+                words = list(page.extract_words() or [])
+                for curve in page.curves or []:
+                    x0 = float(curve.get("x0", 0))
+                    x1 = float(curve.get("x1", 0))
+                    top = float(curve.get("top", 0))
+                    bottom = float(curve.get("bottom", top))
+                    if not (8 <= x1 - x0 <= 25 and 0 <= bottom - top <= 4 and x0 < 980):
+                        continue
+                    if any(
+                        abs(float(word.get("top", 0)) - top) <= 3
+                        and float(word.get("x0", 0)) < x1
+                        and float(word.get("x1", 0)) > x0
+                        for word in words
+                    ):
+                        continue
+                    words.append(
+                        {
+                            "text": "-",
+                            "x0": x0,
+                            "x1": x1,
+                            "top": top,
+                            "bottom": bottom,
+                        }
+                    )
+                page_word_lists.append(words)
         words = [word for page_words in page_word_lists for word in page_words]
         return "\n".join(pages), words, page_word_lists
     finally:
@@ -2036,6 +2086,2443 @@ def _anniversary_from_words(page_word_lists):
     return ""
 
 
+def _metlife_mailing_address(text):
+    """P.O. Box address after the insurance name on a Mail Claims to line.
+
+    "Mail Claims to: MetLife Dental Claims, P.O. Box 981282, El Paso TX, 79998"
+    becomes "P.O. Box 981282, El Paso TX, 79998".
+    """
+    compact = re.sub(r"\s+", " ", str(text or ""))
+    match = re.search(r"mail\s+claims\s+to\s*:\s*(.{0,240})", compact, re.IGNORECASE)
+    if not match:
+        return ""
+    po_box = re.search(r"P\.?\s*O\.?\s*Box\b[^|]{0,160}", match.group(1), re.IGNORECASE)
+    if not po_box:
+        return ""
+    address = re.split(
+        r"\s+(?=(?:Fax\s+to|Phone|Privacy)\b|\d{1,3}-\d{3})",
+        po_box.group(0),
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    return _clean_extracted(address)
+
+
+def _metlife_employer_group(page_word_lists):
+    """Employer name and group number under Employer / Group #.
+
+    The name is the text line. The number is the digits on the following line.
+    """
+    for words in page_word_lists or []:
+        for row in _cluster_word_rows(words):
+            tokens = {_word_token(word) for word in row}
+            if "employer" not in tokens or "group" not in tokens:
+                continue
+            employer = next(word for word in row if _word_token(word) == "employer")
+            address = next(
+                (word for word in row if _word_token(word) == "address"),
+                None,
+            )
+            left = float(employer.get("x0", 0)) - 2
+            right = (
+                float(address.get("x0", 0)) - 6
+                if address is not None and float(address.get("x0", 0)) > left + 20
+                else left + 260
+            )
+            header_top = float(employer.get("top", 0))
+            name_parts = []
+            number = ""
+            previous_top = header_top
+            for top, text in _column_lines(words, left, right, header_top):
+                if top - previous_top > 36:
+                    break
+                previous_top = top
+                compact = re.sub(r"\s+", "", text)
+                if re.fullmatch(r"[\d\-]+", compact):
+                    if not number:
+                        number = compact
+                    continue
+                name_parts.append(text)
+            name = _clean_extracted(" ".join(name_parts))
+            if name or number:
+                return name, number
+    return "", ""
+
+
+def _metlife_group_name(page_word_lists):
+    """Employer name under Employer / Group #."""
+    return _metlife_employer_group(page_word_lists)[0]
+
+
+def _metlife_provider_network_status(page_word_lists):
+    """Selected value after Show Benefit Maximums & Deductibles for:."""
+    for words in page_word_lists or []:
+        for row in _cluster_word_rows(words):
+            tokens = {_word_token(word) for word in row}
+            if not {"show", "benefit", "maximums", "deductibles", "for"} <= tokens:
+                continue
+            anchor = next(word for word in row if _word_token(word) == "for")
+            right = [
+                word
+                for word in row
+                if float(word.get("x0", 0)) >= float(anchor.get("x1", 0)) - 1
+            ]
+            right.sort(key=lambda word: float(word.get("x0", 0)))
+            text = " ".join(str(word.get("text") or "").strip() for word in right)
+            cleaned = _clean_extracted(text)
+            if cleaned:
+                return cleaned
+    return ""
+
+
+def _metlife_amount_above(words, label, max_above=36):
+    """Dollar amount on the line just above a total or remaining label."""
+    label_top = float(label.get("top", 0))
+    label_x0 = float(label.get("x0", 0))
+    label_x1 = float(label.get("x1", 0))
+    pieces = []
+    for word in words or []:
+        top = float(word.get("top", 0))
+        if not (label_top - max_above <= top < label_top - 1):
+            continue
+        x0 = float(word.get("x0", 0))
+        x1 = float(word.get("x1", 0))
+        if x1 < label_x0 - 48 or x0 > label_x1 + 6:
+            continue
+        text = str(word.get("text") or "").strip()
+        if text == "$" or re.fullmatch(r"[\d,]+(?:\.\d{2})?", text):
+            pieces.append(word)
+    if not pieces:
+        return ""
+    closest_top = max(float(word.get("top", 0)) for word in pieces)
+    pieces = [
+        word
+        for word in pieces
+        if abs(float(word.get("top", 0)) - closest_top) <= 3
+    ]
+    pieces.sort(key=lambda word: float(word.get("x0", 0)))
+    amount = "".join(str(word.get("text") or "").strip() for word in pieces)
+    if re.fullmatch(_MONEY_AMOUNT, amount):
+        return amount
+    return ""
+
+
+def _metlife_annual_maximum_value(page_word_lists, label):
+    """Annual amount in Benefit Maximums for a label such as total or remaining.
+
+    The Lifetime column and the Deductibles section are not used.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        header_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "benefit" in tokens and "maximums" in tokens and "show" not in tokens:
+                header_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if header_top is None:
+            continue
+        end_top = None
+        for row in rows:
+            top = min(float(word.get("top", 0)) for word in row)
+            if top <= header_top + 8:
+                continue
+            tokens = {_word_token(word) for word in row}
+            if (
+                "deductibles" in tokens
+                and "maximums" not in tokens
+                and "show" not in tokens
+            ):
+                end_top = top
+                break
+        if end_top is None:
+            end_top = header_top + 400
+        section = [
+            word
+            for word in words
+            if header_top < float(word.get("top", 0)) < end_top
+        ]
+        annual = next(
+            (word for word in section if _word_token(word) == "annual"),
+            None,
+        )
+        if annual is None:
+            continue
+        lifetime = next(
+            (word for word in section if _word_token(word) == "lifetime"),
+            None,
+        )
+        right_limit = (
+            float(lifetime.get("x0", 0)) - 4
+            if lifetime is not None
+            else float(annual.get("x0", 0)) + 700
+        )
+        left_limit = float(annual.get("x0", 0))
+        labels = [
+            word
+            for word in section
+            if _word_token(word) == label
+            and left_limit < float(word.get("x0", 0)) < right_limit
+        ]
+        labels.sort(key=lambda word: float(word.get("top", 0)))
+        for item in labels:
+            amount = _metlife_amount_above(section, item)
+            if amount:
+                return amount
+    return ""
+
+
+def _metlife_annual_max_amount(page_word_lists):
+    """Total for Annual in Benefit Maximums."""
+    return _metlife_annual_maximum_value(page_word_lists, "total")
+
+
+def _metlife_annual_max_remaining(page_word_lists):
+    """Remaining for Annual in Benefit Maximums."""
+    return _metlife_annual_maximum_value(page_word_lists, "remaining")
+
+
+def _metlife_lifetime_maximum_value(page_word_lists, label):
+    """Lifetime amount in Benefit Maximums for total or remaining.
+
+    The Annual column and the Deductibles section are not used.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        header_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "benefit" in tokens and "maximums" in tokens and "show" not in tokens:
+                header_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if header_top is None:
+            continue
+        end_top = None
+        for row in rows:
+            top = min(float(word.get("top", 0)) for word in row)
+            if top <= header_top + 8:
+                continue
+            tokens = {_word_token(word) for word in row}
+            if (
+                "deductibles" in tokens
+                and "maximums" not in tokens
+                and "show" not in tokens
+            ):
+                end_top = top
+                break
+        if end_top is None:
+            end_top = header_top + 400
+        section = [
+            word
+            for word in words
+            if header_top < float(word.get("top", 0)) < end_top
+        ]
+        lifetime = next(
+            (word for word in section if _word_token(word) == "lifetime"),
+            None,
+        )
+        if lifetime is None:
+            continue
+        left_limit = float(lifetime.get("x0", 0))
+        labels = [
+            word
+            for word in section
+            if _word_token(word) == label and float(word.get("x0", 0)) > left_limit
+        ]
+        labels.sort(key=lambda word: float(word.get("top", 0)))
+        for item in labels:
+            amount = _metlife_amount_above(section, item)
+            if amount:
+                return amount
+    return ""
+
+
+def _metlife_ortho_lifetime_max(page_word_lists):
+    """Total for Lifetime in Benefit Maximums."""
+    return _metlife_lifetime_maximum_value(page_word_lists, "total")
+
+
+def _metlife_ortho_ltm_remaining(page_word_lists):
+    """Remaining for Lifetime in Benefit Maximums."""
+    return _metlife_lifetime_maximum_value(page_word_lists, "remaining")
+
+
+def _metlife_max_applies_to_preventative(page_word_lists):
+    """Yes when the Annual text in Benefit Maximums contains Preventive."""
+    skip_tokens = {"remaining", "total", "used", "paid", "to", "date"}
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        header_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "benefit" in tokens and "maximums" in tokens and "show" not in tokens:
+                header_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if header_top is None:
+            continue
+        end_top = header_top + 400
+        for row in rows:
+            top = min(float(word.get("top", 0)) for word in row)
+            if top <= header_top + 8:
+                continue
+            tokens = {_word_token(word) for word in row}
+            if (
+                "deductibles" in tokens
+                and "maximums" not in tokens
+                and "show" not in tokens
+            ):
+                end_top = top
+                break
+        section = [
+            word
+            for word in words
+            if header_top < float(word.get("top", 0)) < end_top
+        ]
+        annual = next(
+            (word for word in section if _word_token(word) == "annual"),
+            None,
+        )
+        if annual is None:
+            continue
+        lifetime = next(
+            (word for word in section if _word_token(word) == "lifetime"),
+            None,
+        )
+        annual_top = float(annual.get("top", 0))
+        annual_x = float(annual.get("x0", 0))
+        lifetime_x = (
+            float(lifetime.get("x0", 0)) if lifetime is not None else annual_x + 700
+        )
+        footnote_top = end_top
+        for word in section:
+            if str(word.get("text") or "").strip() != "*":
+                continue
+            top = float(word.get("top", 0))
+            if annual_top < top < footnote_top:
+                footnote_top = top
+        amount_x = lifetime_x
+        for word in section:
+            top = float(word.get("top", 0))
+            x0 = float(word.get("x0", 0))
+            if not (annual_top < top < footnote_top):
+                continue
+            if not (annual_x - 4 <= x0 < lifetime_x):
+                continue
+            text = str(word.get("text") or "").strip()
+            if (
+                text == "$"
+                or _word_token(word) in skip_tokens
+                or re.fullmatch(r"[\d,]+(?:\.\d{2})?", text)
+            ):
+                if x0 < amount_x:
+                    amount_x = x0
+        chosen = []
+        for word in section:
+            top = float(word.get("top", 0))
+            x0 = float(word.get("x0", 0))
+            if not (annual_top < top < footnote_top):
+                continue
+            if not (annual_x - 4 <= x0 < amount_x - 4):
+                continue
+            text = str(word.get("text") or "").strip()
+            if not text or text == "$":
+                continue
+            if _word_token(word) in skip_tokens:
+                continue
+            if re.fullmatch(r"[\d,]+(?:\.\d{2})?", text):
+                continue
+            chosen.append(word)
+        prose = _clean_extracted(
+            " ".join(str(word.get("text") or "").strip() for word in chosen)
+        )
+        if not prose:
+            continue
+        if re.search(r"preventive", prose, re.IGNORECASE):
+            return "Yes"
+        return "No"
+    return ""
+
+
+_METLIFE_PERCENT_RE = re.compile(r"\d{1,3}%(?:-\d{1,3}%)?")
+
+
+def _metlife_covered_service_percent(page_word_lists, category):
+    """Benefit Level, In-Network percentage for one Covered Services category."""
+    target = str(category or "").strip().lower()
+    if not target:
+        return ""
+    for words in page_word_lists or []:
+        header = None
+        for row in _cluster_word_rows(words):
+            tokens = {_word_token(word) for word in row}
+            if "procedure" in tokens and "category" in tokens and "in-network" in tokens:
+                header = row
+                break
+        if header is None:
+            continue
+        in_network = next(word for word in header if _word_token(word) == "in-network")
+        in_x = float(in_network.get("x0", 0))
+        benefits = [word for word in header if _word_token(word) == "benefit"]
+        left_benefits = [word for word in benefits if float(word.get("x0", 0)) <= in_x]
+        right_benefits = [word for word in benefits if float(word.get("x0", 0)) > in_x]
+        if not left_benefits:
+            continue
+        left = float(max(left_benefits, key=lambda word: float(word.get("x0", 0))).get("x0", 0)) - 4
+        right = (
+            float(min(right_benefits, key=lambda word: float(word.get("x0", 0))).get("x0", 0)) - 6
+            if right_benefits
+            else in_x + 220
+        )
+        header_top = float(in_network.get("top", 0))
+        for row in _cluster_word_rows(words):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= header_top + 2:
+                continue
+            label_words = [
+                word
+                for word in row
+                if float(word.get("x0", 0)) < left
+            ]
+            label_words.sort(key=lambda word: float(word.get("x0", 0)))
+            label = _clean_extracted(
+                " ".join(str(word.get("text") or "").strip() for word in label_words)
+            ).lower()
+            if label != target:
+                continue
+            chosen = []
+            for other in words:
+                text = str(other.get("text") or "").strip()
+                if not _METLIFE_PERCENT_RE.fullmatch(text):
+                    continue
+                if not (left <= float(other.get("x0", 0)) < right):
+                    continue
+                if abs(float(other.get("top", 0)) - row_top) > 56:
+                    continue
+                chosen.append(other)
+            if not chosen:
+                continue
+            chosen.sort(key=lambda other: abs(float(other.get("top", 0)) - row_top))
+            return _display_coverage(str(chosen[0].get("text") or "").strip())
+    return ""
+
+
+def _metlife_preventative(page_word_lists):
+    """In-Network Benefit Level for the PREVENTIVE covered-service category."""
+    return _metlife_covered_service_percent(page_word_lists, "preventive")
+
+
+def _metlife_basic(page_word_lists):
+    """In-Network Benefit Level for the RESTORATIVE covered-service category."""
+    return _metlife_covered_service_percent(page_word_lists, "restorative")
+
+
+def _metlife_major(page_word_lists):
+    """In-Network Benefit Level for PROSTHODONTICS (Removable)."""
+    return _metlife_covered_service_percent(page_word_lists, "prosthodontics (removable)")
+
+
+def _metlife_endo(page_word_lists):
+    """In-Network Benefit Level for the ENDODONTICS covered-service category."""
+    return _metlife_covered_service_percent(page_word_lists, "endodontics")
+
+
+def _metlife_perio(page_word_lists):
+    """In-Network Benefit Level for the PERIODONTICS covered-service category."""
+    return _metlife_covered_service_percent(page_word_lists, "periodontics")
+
+
+def _metlife_oral_surgery(page_word_lists):
+    """In-Network Benefit Level for ORAL AND MAXILLOFACIAL SURGERY."""
+    return _metlife_covered_service_percent(
+        page_word_lists, "oral and maxillofacial surgery"
+    )
+
+
+def _metlife_orthodontics(page_word_lists):
+    """In-Network Benefit Level for the ORTHODONTICS covered-service category."""
+    return _metlife_covered_service_percent(page_word_lists, "orthodontics")
+
+
+def _metlife_ortho_deductible(page_word_lists):
+    """In-Network Deductible Applies value for the Orthodontics category.
+
+    Out-of-Network and other categories are not used.
+    """
+    for words in page_word_lists or []:
+        header = None
+        for row in _cluster_word_rows(words):
+            tokens = {_word_token(word) for word in row}
+            if "procedure" in tokens and "category" in tokens and "in-network" in tokens:
+                header = row
+                break
+        if header is None:
+            continue
+        in_network = next(word for word in header if _word_token(word) == "in-network")
+        in_x = float(in_network.get("x0", 0))
+        benefits = [word for word in header if _word_token(word) == "benefit"]
+        left_benefits = [word for word in benefits if float(word.get("x0", 0)) <= in_x]
+        right_benefits = [word for word in benefits if float(word.get("x0", 0)) > in_x]
+        if not left_benefits:
+            continue
+        left = float(max(left_benefits, key=lambda word: float(word.get("x0", 0))).get("x0", 0)) - 4
+        right = (
+            float(min(right_benefits, key=lambda word: float(word.get("x0", 0))).get("x0", 0)) - 6
+            if right_benefits
+            else in_x + 220
+        )
+        header_top = float(in_network.get("top", 0))
+        category_top = None
+        for row in _cluster_word_rows(words):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= header_top + 2:
+                continue
+            label_words = [word for word in row if float(word.get("x0", 0)) < left]
+            label_words.sort(key=lambda word: float(word.get("x0", 0)))
+            label = _clean_extracted(
+                " ".join(str(word.get("text") or "").strip() for word in label_words)
+            ).lower()
+            if label != "orthodontics":
+                continue
+            category_top = row_top
+            break
+        if category_top is None:
+            continue
+        for row in _cluster_word_rows(words):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= category_top or row_top - category_top > 90:
+                continue
+            column = [
+                word
+                for word in row
+                if left <= float(word.get("x0", 0)) < right
+            ]
+            column.sort(key=lambda word: float(word.get("x0", 0)))
+            tokens = [_word_token(word) for word in column]
+            if "deductible" not in tokens or "applies" not in tokens:
+                continue
+            if "not" in tokens:
+                continue
+            start = tokens.index("applies") + 1
+            value_words = [
+                word
+                for word in column[start:]
+                if _word_token(word) not in {"", ":"}
+            ]
+            text = _clean_extracted(
+                " ".join(str(word.get("text") or "") for word in value_words)
+            )
+            if text:
+                return text
+    return ""
+
+
+def _metlife_ada_benefit_level(page_word_lists, code):
+    """Benefit Level for one Procedure Code in Search procedures by ADA codes.
+
+    Patient Responsibility is the next column and is not used.
+    """
+    target = str(code or "").strip().lower().rstrip("*")
+    if not target:
+        return ""
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        search_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if {"search", "procedures", "ada"} <= tokens:
+                search_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if search_top is None:
+            continue
+        code_header = None
+        level_header = None
+        for row in rows:
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= search_top:
+                continue
+            for word in row:
+                token = _word_token(word)
+                word_x = float(word.get("x0", 0))
+                word_top = float(word.get("top", 0))
+                if token == "code" and code_header is None:
+                    for other in words:
+                        if _word_token(other) != "procedure":
+                            continue
+                        if abs(float(other.get("x0", 0)) - word_x) > 20:
+                            continue
+                        if not (0 < word_top - float(other.get("top", 0)) <= 40):
+                            continue
+                        code_header = word
+                        break
+                if token == "level" and level_header is None:
+                    for other in words:
+                        if _word_token(other) != "benefit":
+                            continue
+                        if abs(float(other.get("x0", 0)) - word_x) > 20:
+                            continue
+                        if not (0 < word_top - float(other.get("top", 0)) <= 40):
+                            continue
+                        level_header = word
+                        break
+        if code_header is None or level_header is None:
+            continue
+        level_x = float(level_header.get("x0", 0))
+        level_top = float(level_header.get("top", 0))
+        right_edge = None
+        for word in words:
+            if float(word.get("x0", 0)) <= level_x + 20:
+                continue
+            top = float(word.get("top", 0))
+            if not (level_top - 40 <= top <= level_top + 4):
+                continue
+            if _word_token(word) not in {"patient", "responsibility"}:
+                continue
+            x0 = float(word.get("x0", 0))
+            if right_edge is None or x0 < right_edge:
+                right_edge = x0
+        left = level_x - 8
+        right = right_edge - 6 if right_edge is not None else level_x + 160
+        code_x = float(code_header.get("x0", 0))
+        code_top = float(code_header.get("top", 0))
+        for word in words:
+            if _word_token(word).rstrip("*") != target:
+                continue
+            if abs(float(word.get("x0", 0)) - code_x) > 40:
+                continue
+            row_top = float(word.get("top", 0))
+            if row_top <= code_top:
+                continue
+            chosen = []
+            for other in words:
+                text = str(other.get("text") or "").strip()
+                if not _METLIFE_PERCENT_RE.fullmatch(text):
+                    continue
+                if not (left <= float(other.get("x0", 0)) < right):
+                    continue
+                if abs(float(other.get("top", 0)) - row_top) > 12:
+                    continue
+                chosen.append(other)
+            if not chosen:
+                continue
+            chosen.sort(key=lambda other: abs(float(other.get("top", 0)) - row_top))
+            return _display_coverage(str(chosen[0].get("text") or "").strip())
+    return ""
+
+
+def _metlife_periodic_exams(page_word_lists):
+    """Benefit Level for procedure code D0120 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D0120")
+
+
+def _metlife_ada_frequency_limit(page_word_lists, code):
+    """Frequency Limit for one Procedure Code in Search procedures by ADA codes.
+
+    Wrapped lines above and below the code belong to that procedure. Age Limit
+    is the next column and is not used.
+    """
+    target = str(code or "").strip().lower().rstrip("*")
+    if not target:
+        return ""
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        search_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if {"search", "procedures", "ada"} <= tokens:
+                search_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if search_top is None:
+            continue
+        code_header = None
+        frequency = None
+        for row in rows:
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= search_top:
+                continue
+            for word in row:
+                token = _word_token(word)
+                word_x = float(word.get("x0", 0))
+                word_top = float(word.get("top", 0))
+                if token == "code" and code_header is None:
+                    for other in words:
+                        if _word_token(other) != "procedure":
+                            continue
+                        if abs(float(other.get("x0", 0)) - word_x) > 20:
+                            continue
+                        if not (0 < word_top - float(other.get("top", 0)) <= 40):
+                            continue
+                        code_header = word
+                        break
+                if token == "frequency" and frequency is None:
+                    frequency = word
+        if code_header is None or frequency is None:
+            continue
+        freq_x = float(frequency.get("x0", 0))
+        freq_top = float(frequency.get("top", 0))
+        limit = None
+        for word in words:
+            if abs(float(word.get("top", 0)) - freq_top) > 3:
+                continue
+            if _word_token(word) != "limit":
+                continue
+            if float(word.get("x0", 0)) <= freq_x:
+                continue
+            if limit is None or float(word.get("x0", 0)) < float(limit.get("x0", 0)):
+                limit = word
+        if limit is None:
+            continue
+        left = freq_x - 4
+        right_edge = None
+        for word in words:
+            x0 = float(word.get("x0", 0))
+            if x0 <= float(limit.get("x1", 0)) + 2:
+                continue
+            if abs(float(word.get("top", 0)) - freq_top) > 24:
+                continue
+            if right_edge is None or x0 < right_edge:
+                right_edge = x0
+        right = right_edge - 4 if right_edge is not None else left + 180
+        code_x = float(code_header.get("x0", 0))
+        code_top = float(code_header.get("top", 0))
+        procedures = []
+        for word in words:
+            token = _word_token(word)
+            if not re.fullmatch(r"d\d{4}\*?", token):
+                continue
+            if abs(float(word.get("x0", 0)) - code_x) > 40:
+                continue
+            if float(word.get("top", 0)) <= code_top:
+                continue
+            procedures.append(word)
+        procedures.sort(key=lambda word: float(word.get("top", 0)))
+        for index, word in enumerate(procedures):
+            if _word_token(word).rstrip("*") != target:
+                continue
+            this_top = float(word.get("top", 0))
+            prev_top = (
+                float(procedures[index - 1].get("top", 0)) if index else code_top
+            )
+            next_top = (
+                float(procedures[index + 1].get("top", 0))
+                if index + 1 < len(procedures)
+                else this_top + 80
+            )
+            top_lo = (prev_top + this_top) / 2
+            top_hi = (this_top + next_top) / 2
+            chosen = [
+                other
+                for other in words
+                if top_lo < float(other.get("top", 0)) < top_hi
+                and left <= float(other.get("x0", 0)) < right
+            ]
+            chosen.sort(
+                key=lambda other: (
+                    float(other.get("top", 0)),
+                    float(other.get("x0", 0)),
+                )
+            )
+            text = _limitation_text_for_form(
+                " ".join(str(other.get("text") or "").strip() for other in chosen)
+            )
+            if text:
+                return text
+    return ""
+
+
+def _metlife_periodic_exams_limitations(page_word_lists):
+    """Frequency Limit for procedure code D0120 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D0120")
+
+
+def _metlife_limited_exams(page_word_lists):
+    """Benefit Level for procedure code D0140 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D0140")
+
+
+def _metlife_limited_exams_limitations(page_word_lists):
+    """Frequency Limit for procedure code D0140 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D0140")
+
+
+def _metlife_ada_last_date_of_service(page_word_lists, code):
+    """Printed procedure code and Last Date of Service for one ADA code.
+
+    The Deductible column to the right is not used.
+    """
+    target = str(code or "").strip().lower().rstrip("*")
+    if not target:
+        return "", ""
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        search_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if {"search", "procedures", "ada"} <= tokens:
+                search_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if search_top is None:
+            continue
+        code_header = None
+        service_header = None
+        for row in rows:
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= search_top:
+                continue
+            for word in row:
+                token = _word_token(word)
+                word_x = float(word.get("x0", 0))
+                word_top = float(word.get("top", 0))
+                if token == "code" and code_header is None:
+                    for other in words:
+                        if _word_token(other) != "procedure":
+                            continue
+                        if abs(float(other.get("x0", 0)) - word_x) > 20:
+                            continue
+                        if not (0 < word_top - float(other.get("top", 0)) <= 40):
+                            continue
+                        code_header = word
+                        break
+                if token == "service" and service_header is None:
+                    for other in words:
+                        if _word_token(other) != "last":
+                            continue
+                        if abs(float(other.get("x0", 0)) - word_x) > 20:
+                            continue
+                        if not (0 < word_top - float(other.get("top", 0)) <= 56):
+                            continue
+                        service_header = word
+                        break
+        if code_header is None or service_header is None:
+            continue
+        service_x = float(service_header.get("x0", 0))
+        service_top = float(service_header.get("top", 0))
+        right_edge = None
+        for word in words:
+            x0 = float(word.get("x0", 0))
+            if x0 <= float(service_header.get("x1", 0)) + 2:
+                continue
+            if abs(float(word.get("top", 0)) - service_top) > 24:
+                continue
+            if right_edge is None or x0 < right_edge:
+                right_edge = x0
+        left = service_x - 4
+        right = right_edge - 4 if right_edge is not None else left + 120
+        code_x = float(code_header.get("x0", 0))
+        code_top = float(code_header.get("top", 0))
+        procedures = []
+        for word in words:
+            token = _word_token(word)
+            if not re.fullmatch(r"d\d{4}\*?", token):
+                continue
+            if abs(float(word.get("x0", 0)) - code_x) > 40:
+                continue
+            if float(word.get("top", 0)) <= code_top:
+                continue
+            procedures.append(word)
+        procedures.sort(key=lambda word: float(word.get("top", 0)))
+        for index, word in enumerate(procedures):
+            if _word_token(word).rstrip("*") != target:
+                continue
+            this_top = float(word.get("top", 0))
+            prev_top = (
+                float(procedures[index - 1].get("top", 0)) if index else code_top
+            )
+            next_top = (
+                float(procedures[index + 1].get("top", 0))
+                if index + 1 < len(procedures)
+                else this_top + 80
+            )
+            top_lo = (prev_top + this_top) / 2
+            top_hi = (this_top + next_top) / 2
+            chosen = [
+                other
+                for other in words
+                if top_lo < float(other.get("top", 0)) < top_hi
+                and left <= float(other.get("x0", 0)) < right
+            ]
+            chosen.sort(
+                key=lambda other: (
+                    float(other.get("top", 0)),
+                    float(other.get("x0", 0)),
+                )
+            )
+            raw = re.sub(
+                r"\s+",
+                " ",
+                " ".join(str(other.get("text") or "").strip() for other in chosen),
+            ).strip()
+            if raw == "-":
+                text = "-"
+            else:
+                text = _clean_extracted(raw)
+            printed = str(word.get("text") or "").strip()
+            if text and printed:
+                return printed, text
+    return "", ""
+
+
+def _metlife_last_dos_history(page_word_lists, codes, empty_label):
+    """Last Date of Service for the given ADA codes.
+
+    One shared date is "Last DOS <date>". A dash uses empty_label. Different
+    dates keep the procedure code with each date.
+    """
+    found = []
+    for code in codes:
+        printed, value = _metlife_ada_last_date_of_service(page_word_lists, code)
+        if not printed or not str(value or "").strip():
+            continue
+        if str(value).strip() == "-":
+            text = empty_label
+        else:
+            text = _clean_extracted(value)
+            if not text:
+                continue
+        found.append((printed, text))
+    if len(found) != len(tuple(codes)):
+        return ""
+    values = [value for _printed, value in found]
+    if len(set(values)) == 1:
+        only = values[0]
+        if only == empty_label:
+            return empty_label
+        return "Last DOS " + only
+    return ", ".join("Last DOS %s %s" % (printed, value) for printed, value in found)
+
+
+def _metlife_exam_history(page_word_lists):
+    """Exam history from D0120, D0140, and D0150 Last Date of Service."""
+    return _metlife_last_dos_history(
+        page_word_lists, ("D0120", "D0140", "D0150"), "No History"
+    )
+
+
+def _metlife_prophy_history(page_word_lists):
+    """Prophy history from D1110 and D1120 Last Date of Service."""
+    return _metlife_last_dos_history(
+        page_word_lists, ("D1110", "D1120"), "No Prophy"
+    )
+
+
+def _metlife_bitewings_history(page_word_lists):
+    """Bitewing history from D0274 and D0272 Last Date of Service."""
+    return _metlife_last_dos_history(
+        page_word_lists, ("D0274", "D0272"), "No Bitewings"
+    )
+
+
+def _metlife_fluoride_history(page_word_lists):
+    """Fluoride history from D1206 and D1208 Last Date of Service."""
+    return _metlife_last_dos_history(
+        page_word_lists, ("D1206", "D1208"), "No Fluoride"
+    )
+
+
+def _metlife_pano_fmx_history(page_word_lists):
+    """Pano/FMX history from D0210 and D0330 Last Date of Service."""
+    return _metlife_last_dos_history(
+        page_word_lists, ("D0210", "D0330"), "No Pano / FMX"
+    )
+
+
+def _metlife_fmx_pano_limitations(page_word_lists):
+    """Frequency Limit for procedure code D0210 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D0210")
+
+
+def _metlife_fmx_pano_frequency(page_word_lists):
+    """Benefit Level for procedure code D0210 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D0210")
+
+
+def _metlife_fmx_pano_shared_freq(page_word_lists):
+    """Yes when D0210 and D0330 have the same Frequency Limit, otherwise No."""
+    d0210 = _metlife_ada_frequency_limit(page_word_lists, "D0210")
+    d0330 = _metlife_ada_frequency_limit(page_word_lists, "D0330")
+    if not d0210 or not d0330:
+        return ""
+    left = re.sub(r"\s+", " ", d0210).strip().casefold()
+    right = re.sub(r"\s+", " ", d0330).strip().casefold()
+    return "Yes" if left == right else "No"
+
+
+def _metlife_pas_d0220(page_word_lists):
+    """Benefit Level for procedure code D0220 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D0220")
+
+
+def _metlife_pas_d0220_limitations(page_word_lists):
+    """Frequency Limit for procedure code D0220 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D0220")
+
+
+def _metlife_bitewings_limitations(page_word_lists):
+    """Frequency Limit for procedure code D0274 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D0274")
+
+
+def _metlife_bitewings(page_word_lists):
+    """Benefit Level for procedure code D0274 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D0274")
+
+
+def _metlife_prophy(page_word_lists):
+    """Benefit Level for procedure code D1110 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D1110")
+
+
+def _metlife_prophy_limitations(page_word_lists):
+    """Frequency Limit for procedure code D1110 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D1110")
+
+
+def _metlife_fluoride_limitations(page_word_lists):
+    """Frequency Limit for procedure code D1206 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D1206")
+
+
+def _metlife_fluoride(page_word_lists):
+    """Benefit Level for procedure code D1206 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D1206")
+
+
+def _metlife_sealants(page_word_lists):
+    """Benefit Level for procedure code D1351 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D1351")
+
+
+def _metlife_posterior_composite(page_word_lists):
+    """Benefit Level for procedure code D2391 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D2391")
+
+
+def _metlife_posterior_composite_limitations(page_word_lists):
+    """Frequency Limit for procedure code D2391 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D2391")
+
+
+def _metlife_endo_d3310(page_word_lists):
+    """Benefit Level for procedure code D3310 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D3310")
+
+
+def _metlife_endo_d3310_limitations(page_word_lists):
+    """Frequency Limit for procedure code D3310 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D3310")
+
+
+def _metlife_simple_extraction(page_word_lists):
+    """Benefit Level for procedure code D7140 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D7140")
+
+
+def _metlife_simple_extraction_limitations(page_word_lists):
+    """Frequency Limit for procedure code D7140 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D7140")
+
+
+def _metlife_surgical_extraction(page_word_lists):
+    """Benefit Level for procedure code D7210 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D7210")
+
+
+def _metlife_bone_graft(page_word_lists):
+    """Benefit Level for procedure code D7953 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D7953")
+
+
+def _metlife_bone_graft_limitations(page_word_lists):
+    """Frequency Limit for procedure code D7953 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D7953")
+
+
+def _metlife_perio_maint(page_word_lists):
+    """Benefit Level for procedure code D4910 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D4910")
+
+
+def _metlife_perio_maint_limitations(page_word_lists):
+    """Frequency Limit for procedure code D4910 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D4910")
+
+
+def _metlife_srp(page_word_lists):
+    """Benefit Level for procedure code D4341 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D4341")
+
+
+def _metlife_srp_limitations(page_word_lists):
+    """Frequency Limit for procedure code D4341 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D4341")
+
+
+def _metlife_arestin(page_word_lists):
+    """Benefit Level for procedure code D4381 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D4381")
+
+
+def _metlife_fmd(page_word_lists):
+    """Benefit Level for procedure code D4355 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D4355")
+
+
+def _metlife_crown(page_word_lists):
+    """Benefit Level for procedure code D2740 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D2740")
+
+
+def _metlife_crown_limitations(page_word_lists):
+    """Frequency Limit for procedure code D2740 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D2740")
+
+
+def _metlife_buildup(page_word_lists):
+    """Benefit Level for procedure code D2950 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D2950")
+
+
+def _metlife_denture(page_word_lists):
+    """Benefit Level for procedure code D5110 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D5110")
+
+
+def _metlife_denture_limitations(page_word_lists):
+    """Frequency Limit for procedure code D5110 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D5110")
+
+
+def _metlife_implant(page_word_lists):
+    """Benefit Level for procedure code D6010 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D6010")
+
+
+def _metlife_abutment(page_word_lists):
+    """Benefit Level for procedure code D6057 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D6057")
+
+
+def _metlife_abutment_limitations(page_word_lists):
+    """Frequency Limit for procedure code D6057 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D6057")
+
+
+def _metlife_implant_crown(page_word_lists):
+    """Benefit Level for procedure code D6058 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D6058")
+
+
+def _metlife_palliative(page_word_lists):
+    """Benefit Level for procedure code D9110 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D9110")
+
+
+def _metlife_palliative_limitations(page_word_lists):
+    """Frequency Limit for procedure code D9110 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D9110")
+
+
+def _metlife_sedation(page_word_lists):
+    """Benefit Level for procedure code D9223 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D9223")
+
+
+def _metlife_nitrous(page_word_lists):
+    """Benefit Level for procedure code D9230 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D9230")
+
+
+def _metlife_nitrous_limitations(page_word_lists):
+    """Frequency Limit for procedure code D9230 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D9230")
+
+
+def _metlife_nightguard(page_word_lists):
+    """Benefit Level for procedure code D9944 in the ADA code search table."""
+    return _metlife_ada_benefit_level(page_word_lists, "D9944")
+
+
+def _metlife_nightguard_limitations(page_word_lists):
+    """Frequency Limit for procedure code D9944 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D9944")
+
+
+def _metlife_sedation_limitations(page_word_lists):
+    """Frequency Limit for procedure code D9223 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D9223")
+
+
+def _metlife_implant_crown_limitations(page_word_lists):
+    """Frequency Limit for procedure code D6058 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D6058")
+
+
+def _metlife_implant_limitations(page_word_lists):
+    """Frequency Limit for procedure code D6010 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D6010")
+
+
+def _metlife_buildup_limitations(page_word_lists):
+    """Frequency Limit for procedure code D2950 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D2950")
+
+
+def _metlife_fmd_limitations(page_word_lists):
+    """Frequency Limit for procedure code D4355 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D4355")
+
+
+def _metlife_quads_allowed_one_day(page_word_lists):
+    """Frequency Limit under PERIODONTAL SCALING/ ROOT PLANING.
+
+    Planing may sit on the next line. The value is the text after Frequency
+    Limit and stops before Deductible. The next In-Network section is not used.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        section_index = None
+        for index, row in enumerate(rows):
+            tokens = {_word_token(word) for word in row}
+            if "periodontal" not in tokens or "root" not in tokens:
+                continue
+            if "in-network" not in tokens:
+                continue
+            if not any(token.startswith("scaling") for token in tokens):
+                continue
+            neighbor = tokens
+            if index + 1 < len(rows):
+                neighbor = tokens | {_word_token(word) for word in rows[index + 1]}
+            if not any(token.startswith("planing") for token in neighbor):
+                continue
+            section_index = index
+            break
+        if section_index is None:
+            continue
+        for row in rows[section_index + 1 :]:
+            tokens = {_word_token(word) for word in row}
+            if "in-network" in tokens:
+                break
+            if "frequency" not in tokens or "limit" not in tokens:
+                continue
+            limit = min(
+                (word for word in row if _word_token(word) == "limit"),
+                key=lambda word: float(word.get("x0", 0)),
+            )
+            value_left = float(limit.get("x1", 0)) + 2
+            value_words = [
+                word for word in row if float(word.get("x0", 0)) >= value_left
+            ]
+            value_words.sort(key=lambda word: float(word.get("x0", 0)))
+            kept = []
+            for word in value_words:
+                if _word_token(word) == "deductible":
+                    break
+                kept.append(word)
+            text = _clean_extracted(
+                " ".join(str(word.get("text") or "") for word in kept)
+            )
+            if text:
+                return text
+    return ""
+
+
+def _metlife_arestin_limitations(page_word_lists):
+    """Frequency Limit for procedure code D4381 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D4381")
+
+
+def _metlife_surgical_extraction_limitations(page_word_lists):
+    """Frequency Limit for procedure code D7210 in the ADA code search table."""
+    return _metlife_ada_frequency_limit(page_word_lists, "D7210")
+
+
+def _metlife_sealants_limitations(page_word_lists):
+    """Frequency Limit for D1351, kept through the YEAR word."""
+    text = _metlife_ada_frequency_limit(page_word_lists, "D1351")
+    if not text:
+        return ""
+    kept = []
+    for word in text.split():
+        kept.append(word)
+        token = word.strip(".,").casefold()
+        if token == "year" or token.startswith("year"):
+            break
+    return _clean_extracted(" ".join(kept))
+
+
+def _metlife_ada_age_limit(page_word_lists, code):
+    """Age Limit for one Procedure Code in Search procedures by ADA codes.
+
+    Last Date of Service is the next column and is not used.
+    """
+    target = str(code or "").strip().lower().rstrip("*")
+    if not target:
+        return ""
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        search_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if {"search", "procedures", "ada"} <= tokens:
+                search_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if search_top is None:
+            continue
+        code_header = None
+        age_header = None
+        for row in rows:
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= search_top:
+                continue
+            for word in row:
+                token = _word_token(word)
+                word_x = float(word.get("x0", 0))
+                word_top = float(word.get("top", 0))
+                if token == "code" and code_header is None:
+                    for other in words:
+                        if _word_token(other) != "procedure":
+                            continue
+                        if abs(float(other.get("x0", 0)) - word_x) > 20:
+                            continue
+                        if not (0 < word_top - float(other.get("top", 0)) <= 40):
+                            continue
+                        code_header = word
+                        break
+                if token == "age" and age_header is None:
+                    for other in words:
+                        if _word_token(other) != "limit":
+                            continue
+                        if abs(float(other.get("x0", 0)) - word_x) > 20:
+                            continue
+                        if not (0 < float(other.get("top", 0)) - word_top <= 40):
+                            continue
+                        age_header = word
+                        break
+        if code_header is None or age_header is None:
+            continue
+        age_x = float(age_header.get("x0", 0))
+        age_top = float(age_header.get("top", 0))
+        right_edge = None
+        for word in words:
+            x0 = float(word.get("x0", 0))
+            if x0 <= float(age_header.get("x1", 0)) + 2:
+                continue
+            if abs(float(word.get("top", 0)) - age_top) > 24:
+                continue
+            if right_edge is None or x0 < right_edge:
+                right_edge = x0
+        left = age_x - 4
+        right = right_edge - 4 if right_edge is not None else left + 120
+        code_x = float(code_header.get("x0", 0))
+        code_top = float(code_header.get("top", 0))
+        procedures = []
+        for word in words:
+            token = _word_token(word)
+            if not re.fullmatch(r"d\d{4}\*?", token):
+                continue
+            if abs(float(word.get("x0", 0)) - code_x) > 40:
+                continue
+            if float(word.get("top", 0)) <= code_top:
+                continue
+            procedures.append(word)
+        procedures.sort(key=lambda word: float(word.get("top", 0)))
+        for index, word in enumerate(procedures):
+            if _word_token(word).rstrip("*") != target:
+                continue
+            this_top = float(word.get("top", 0))
+            prev_top = (
+                float(procedures[index - 1].get("top", 0)) if index else code_top
+            )
+            next_top = (
+                float(procedures[index + 1].get("top", 0))
+                if index + 1 < len(procedures)
+                else this_top + 80
+            )
+            top_lo = (prev_top + this_top) / 2
+            top_hi = (this_top + next_top) / 2
+            chosen = [
+                other
+                for other in words
+                if top_lo < float(other.get("top", 0)) < top_hi
+                and left <= float(other.get("x0", 0)) < right
+            ]
+            chosen.sort(
+                key=lambda other: (
+                    float(other.get("top", 0)),
+                    float(other.get("x0", 0)),
+                )
+            )
+            text = _clean_extracted(
+                " ".join(str(other.get("text") or "").strip() for other in chosen)
+            )
+            if text:
+                return text
+    return ""
+
+
+def _metlife_fluoride_age_limit(page_word_lists):
+    """Age Limit for procedure code D1206 in the ADA code search table."""
+    return _metlife_ada_age_limit(page_word_lists, "D1206")
+
+
+def _metlife_d1351_text_after_year(page_word_lists):
+    """Text after YEAR in the D1351 Frequency Limit."""
+    text = _metlife_ada_frequency_limit(page_word_lists, "D1351")
+    if not text:
+        return ""
+    words = text.split()
+    for index, word in enumerate(words):
+        token = word.strip(".,").casefold()
+        if token == "year" or token.startswith("year"):
+            return _clean_extracted(" ".join(words[index + 1 :]))
+    return ""
+
+
+def _metlife_sealants_age_limit(page_word_lists):
+    """Age Limit for procedure code D1351 in the ADA code search table."""
+    return _metlife_ada_age_limit(page_word_lists, "D1351")
+
+
+def _metlife_perm_molars_only(page_word_lists):
+    """Perm Molars only?: text after YEAR in the D1351 Frequency Limit."""
+    return _metlife_d1351_text_after_year(page_word_lists)
+
+
+def _metlife_annual_deductible_value(page_word_lists, label, column="individual"):
+    """Amount under Individual or Family in Annual Deductible."""
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        header_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "annual" in tokens and "deductible" in tokens:
+                header_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if header_top is None:
+            continue
+        end_top = header_top + 400
+        for row in rows:
+            top = min(float(word.get("top", 0)) for word in row)
+            if top <= header_top + 8:
+                continue
+            tokens = {_word_token(word) for word in row}
+            if "covered" in tokens and "services" in tokens:
+                end_top = top
+                break
+        section = [
+            word
+            for word in words
+            if header_top < float(word.get("top", 0)) < end_top
+        ]
+        individual = next(
+            (word for word in section if _word_token(word) == "individual"),
+            None,
+        )
+        family = next(
+            (word for word in section if _word_token(word) == "family"),
+            None,
+        )
+        if column == "family":
+            if family is None:
+                continue
+            left_limit = float(family.get("x0", 0))
+            right_limit = left_limit + 700
+        else:
+            if individual is None:
+                continue
+            left_limit = float(individual.get("x0", 0))
+            right_limit = (
+                float(family.get("x0", 0)) - 4
+                if family is not None
+                else left_limit + 700
+            )
+        labels = [
+            word
+            for word in section
+            if _word_token(word) == label
+            and left_limit < float(word.get("x0", 0)) < right_limit
+        ]
+        labels.sort(key=lambda word: float(word.get("top", 0)))
+        for item in labels:
+            amount = _metlife_amount_above(section, item)
+            if amount:
+                return amount
+    return ""
+
+
+def _metlife_individual_deductible(page_word_lists):
+    """Total for Individual under Annual Deductible."""
+    return _metlife_annual_deductible_value(page_word_lists, "total")
+
+
+def _metlife_individual_deductible_remaining(page_word_lists):
+    """Remaining for Individual under Annual Deductible."""
+    return _metlife_annual_deductible_value(page_word_lists, "remaining")
+
+
+def _metlife_family_deductible(page_word_lists):
+    """Total for Family under Annual Deductible."""
+    return _metlife_annual_deductible_value(page_word_lists, "total", column="family")
+
+
+def _metlife_family_deductible_remaining(page_word_lists):
+    """Remaining for Family under Annual Deductible."""
+    return _metlife_annual_deductible_value(
+        page_word_lists, "remaining", column="family"
+    )
+
+
+def _metlife_deductible_applies_to(page_word_lists):
+    """Prose under Individual in Annual Deductible.
+
+    Dollar labels and the Family copy of the same sentence are not included.
+    Footnotes under the section are not included.
+    """
+    skip_tokens = {"remaining", "total", "paid", "to", "date"}
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        header_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "annual" in tokens and "deductible" in tokens:
+                header_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if header_top is None:
+            continue
+        end_top = header_top + 400
+        for row in rows:
+            top = min(float(word.get("top", 0)) for word in row)
+            if top <= header_top + 8:
+                continue
+            tokens = {_word_token(word) for word in row}
+            if "covered" in tokens and "services" in tokens:
+                end_top = top
+                break
+        section = [
+            word
+            for word in words
+            if header_top < float(word.get("top", 0)) < end_top
+        ]
+        individual = next(
+            (word for word in section if _word_token(word) == "individual"),
+            None,
+        )
+        if individual is None:
+            continue
+        family = next(
+            (word for word in section if _word_token(word) == "family"),
+            None,
+        )
+        individual_top = float(individual.get("top", 0))
+        individual_x = float(individual.get("x0", 0))
+        family_x = (
+            float(family.get("x0", 0))
+            if family is not None
+            else individual_x + 700
+        )
+        footnote_top = end_top
+        for word in section:
+            if str(word.get("text") or "").strip() != "*":
+                continue
+            top = float(word.get("top", 0))
+            if individual_top < top < footnote_top:
+                footnote_top = top
+        amount_x = family_x
+        for word in section:
+            top = float(word.get("top", 0))
+            x0 = float(word.get("x0", 0))
+            if not (individual_top < top < footnote_top):
+                continue
+            if not (individual_x - 4 <= x0 < family_x):
+                continue
+            text = str(word.get("text") or "").strip()
+            if (
+                text == "$"
+                or _word_token(word) in skip_tokens
+                or re.fullmatch(r"[\d,]+(?:\.\d{2})?", text)
+            ):
+                if x0 < amount_x:
+                    amount_x = x0
+        chosen = []
+        for word in section:
+            top = float(word.get("top", 0))
+            x0 = float(word.get("x0", 0))
+            if not (individual_top < top < footnote_top):
+                continue
+            if not (individual_x - 4 <= x0 < amount_x - 4):
+                continue
+            text = str(word.get("text") or "").strip()
+            if not text or text == "$":
+                continue
+            if _word_token(word) in skip_tokens:
+                continue
+            if re.fullmatch(r"[\d,]+(?:\.\d{2})?", text):
+                continue
+            chosen.append(word)
+        chosen.sort(key=lambda word: (float(word.get("top", 0)), float(word.get("x0", 0))))
+        prose = _clean_extracted(
+            " ".join(str(word.get("text") or "").strip() for word in chosen)
+        )
+        if prose:
+            return prose
+    return ""
+
+
+def _metlife_benefit_period_year(page_word_lists):
+    """Calendar or Fiscal Year from Plan Provisions, Benefit Period, Start Date.
+
+    Start Date 01/01/2026 becomes 01/01 - 12/31. The header Start Date and the
+    Benefit Period End Date are not used.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        provisions_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "plan" in tokens and "provisions" in tokens:
+                provisions_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if provisions_top is None:
+            continue
+        for index, row in enumerate(rows):
+            tokens = {_word_token(word) for word in row}
+            if "benefit" not in tokens or "period" not in tokens:
+                continue
+            header_top = min(float(word.get("top", 0)) for word in row)
+            if header_top <= provisions_top:
+                continue
+            for later in rows[index + 1 :]:
+                later_top = min(float(word.get("top", 0)) for word in later)
+                if later_top - header_top > 60:
+                    break
+                later_tokens = {_word_token(word) for word in later}
+                if "start" not in later_tokens or "date" not in later_tokens:
+                    continue
+                date_word = next(word for word in later if _word_token(word) == "date")
+                right = [
+                    word
+                    for word in later
+                    if float(word.get("x0", 0)) >= float(date_word.get("x1", 0)) - 1
+                ]
+                right.sort(key=lambda word: float(word.get("x0", 0)))
+                for word in right:
+                    formatted = _format_mmddyyyy(str(word.get("text") or ""))
+                    if not formatted:
+                        continue
+                    label = _anniversary_year_label(formatted[:5])
+                    if label:
+                        return label
+    return ""
+
+
+def _metlife_missing_tooth_clause(page_word_lists):
+    """Missing Tooth Clause is the opposite of benefits for teeth lost before the effective date.
+
+    A PDF answer of Yes becomes No. A PDF answer of No becomes Yes.
+    The congenital-teeth question is not used.
+    """
+    needed = {"teeth", "lost", "prior", "effective", "date", "benefits", "available"}
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        provisions_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "plan" in tokens and "provisions" in tokens:
+                provisions_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if provisions_top is None:
+            continue
+        for row in rows:
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= provisions_top:
+                continue
+            tokens = {_word_token(word) for word in row}
+            if "congenital" in tokens or not needed <= tokens:
+                continue
+            date_words = [word for word in row if _word_token(word) == "date"]
+            if not date_words:
+                continue
+            date_word = max(date_words, key=lambda word: float(word.get("x0", 0)))
+            answers = [
+                word
+                for word in row
+                if float(word.get("x0", 0)) >= float(date_word.get("x1", 0)) - 1
+                and _word_token(word) in {"yes", "no"}
+            ]
+            answers.sort(key=lambda word: float(word.get("x0", 0)))
+            if not answers:
+                continue
+            answer = _word_token(answers[0])
+            if answer == "yes":
+                return "No"
+            if answer == "no":
+                return "Yes"
+    return ""
+
+
+def _metlife_ortho_age_limits(page_word_lists):
+    """Age Limits from Plan Provisions, Maximum age for orthodontics.
+
+    Orthodontics may sit on the next line. The value is the text to the right
+    of that key, including the following value lines. The next left-side key
+    is not included.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        provisions_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "plan" in tokens and "provisions" in tokens:
+                provisions_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if provisions_top is None:
+            continue
+        key_index = None
+        value_left = None
+        for index, row in enumerate(rows):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= provisions_top:
+                continue
+            left = [word for word in row if float(word.get("x0", 0)) < 580]
+            tokens = {_word_token(word) for word in left}
+            if not {"maximum", "age", "for"} <= tokens:
+                continue
+            if index + 1 >= len(rows):
+                continue
+            next_left = [
+                word
+                for word in rows[index + 1]
+                if float(word.get("x0", 0)) < 580
+            ]
+            if "orthodontics" not in {_word_token(word) for word in next_left}:
+                continue
+            key_index = index
+            value_left = max(float(word.get("x1", 0)) for word in left) + 8
+            break
+        if key_index is None:
+            continue
+        value_words = []
+        prev_top = min(float(word.get("top", 0)) for word in rows[key_index])
+        for offset, row in enumerate(rows[key_index:]):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if offset and row_top - prev_top > 40:
+                break
+            left_words = [
+                word for word in row if float(word.get("x0", 0)) < value_left - 40
+            ]
+            if offset and left_words:
+                left_tokens = {_word_token(word) for word in left_words}
+                if not (offset == 1 and left_tokens == {"orthodontics"}):
+                    break
+            value_words.extend(
+                word
+                for word in row
+                if float(word.get("x0", 0)) >= value_left - 4
+            )
+            prev_top = row_top
+        value_words.sort(
+            key=lambda word: (float(word.get("top", 0)), float(word.get("x0", 0)))
+        )
+        text = _clean_extracted(
+            " ".join(str(word.get("text") or "") for word in value_words)
+        )
+        if text:
+            return text
+    return ""
+
+
+def _metlife_paid_at_prep_or_seat(page_word_lists):
+    """Paid at Prep or Seat Date from Plan Provisions, Basis of payment.
+
+    The value is the text to the right of that key. The next left-side key
+    is not included.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        provisions_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "plan" in tokens and "provisions" in tokens:
+                provisions_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if provisions_top is None:
+            continue
+        key_index = None
+        value_left = None
+        for index, row in enumerate(rows):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= provisions_top:
+                continue
+            left = [word for word in row if float(word.get("x0", 0)) < 580]
+            tokens = {_word_token(word) for word in left}
+            if "basis" not in tokens or "payment" not in tokens:
+                continue
+            key_index = index
+            value_left = max(float(word.get("x1", 0)) for word in left) + 8
+            break
+        if key_index is None:
+            continue
+        value_words = []
+        prev_top = min(float(word.get("top", 0)) for word in rows[key_index])
+        for offset, row in enumerate(rows[key_index:]):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if offset and row_top - prev_top > 40:
+                break
+            left_words = [
+                word for word in row if float(word.get("x0", 0)) < value_left - 40
+            ]
+            if offset and left_words:
+                break
+            value_words.extend(
+                word
+                for word in row
+                if float(word.get("x0", 0)) >= value_left - 4
+            )
+            prev_top = row_top
+        value_words.sort(
+            key=lambda word: (float(word.get("top", 0)), float(word.get("x0", 0)))
+        )
+        text = _clean_extracted(
+            " ".join(str(word.get("text") or "") for word in value_words)
+        )
+        if text:
+            return text
+    return ""
+
+
+def _metlife_waiting_periods(page_word_lists):
+    """Waiting Periods from Plan Provisions, Waiting Period, Basic and Preventive Care.
+
+    The Major waiting period on the next line is not used.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        provisions_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "plan" in tokens and "provisions" in tokens:
+                provisions_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if provisions_top is None:
+            continue
+        for row in rows:
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= provisions_top:
+                continue
+            basic_words = [word for word in row if _word_token(word) == "basic"]
+            if not basic_words:
+                continue
+            basic = min(basic_words, key=lambda word: float(word.get("x0", 0)))
+            basic_x = float(basic.get("x0", 0))
+            tokens = {_word_token(word) for word in row}
+            if not {"preventive", "care"} <= tokens:
+                continue
+            key_tokens = {
+                _word_token(word)
+                for word in row
+                if float(word.get("x0", 0)) < basic_x
+            }
+            if "waiting" not in key_tokens or "period" not in key_tokens:
+                continue
+            care_words = [word for word in row if _word_token(word) == "care"]
+            care = max(care_words, key=lambda word: float(word.get("x0", 0)))
+            right = [
+                word
+                for word in row
+                if float(word.get("x0", 0)) >= float(care.get("x1", 0)) - 1
+            ]
+            right.sort(key=lambda word: float(word.get("x0", 0)))
+            text = _clean_extracted(
+                " ".join(str(word.get("text") or "") for word in right)
+            )
+            if text:
+                return text
+    return ""
+
+
+def _metlife_coordination_of_benefits(page_word_lists):
+    """Coordination of Benefits from Plan Provisions, Coordination of Benefits Rule.
+
+    The answer after "Coordination of Benefits with any other dental plan:" is
+    mapped: Regular COB becomes Standard, and non dup stays non dup.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        provisions_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "plan" in tokens and "provisions" in tokens:
+                provisions_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if provisions_top is None:
+            continue
+        for row in rows:
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= provisions_top:
+                continue
+            dental_words = [word for word in row if _word_token(word) == "dental"]
+            if not dental_words:
+                continue
+            dental = min(dental_words, key=lambda word: float(word.get("x0", 0)))
+            plan_words = [
+                word
+                for word in row
+                if _word_token(word) == "plan"
+                and float(word.get("x0", 0)) >= float(dental.get("x1", 0)) - 2
+            ]
+            if not plan_words:
+                continue
+            plan_word = min(plan_words, key=lambda word: float(word.get("x0", 0)))
+            plan_x = float(plan_word.get("x0", 0))
+            key_tokens = {
+                _word_token(word)
+                for word in row
+                if float(word.get("x0", 0)) < plan_x
+            }
+            if not {"coordination", "benefits", "rule"} <= key_tokens:
+                continue
+            right = [
+                word
+                for word in row
+                if float(word.get("x0", 0)) >= float(plan_word.get("x1", 0)) - 1
+            ]
+            right.sort(key=lambda word: float(word.get("x0", 0)))
+            text = _clean_extracted(
+                " ".join(str(word.get("text") or "") for word in right)
+            )
+            normalized = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+            compact = normalized.replace(" ", "")
+            if "regular cob" in normalized:
+                return "Standard"
+            if "non dup" in normalized or "nondup" in compact:
+                return "non dup"
+    return ""
+
+
+def _metlife_fillings_downgrade(page_word_lists):
+    """Fillings Downgrade from Plan Provisions, Alternate Benefits.
+
+    The value that contains "composite fillings" ends in Yes or No.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        provisions_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "plan" in tokens and "provisions" in tokens:
+                provisions_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if provisions_top is None:
+            continue
+        key_index = None
+        value_left = None
+        for index, row in enumerate(rows):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= provisions_top:
+                continue
+            benefit_words = [
+                word for word in row if _word_token(word) == "benefits"
+            ]
+            alternate_words = [
+                word for word in row if _word_token(word) == "alternate"
+            ]
+            if not benefit_words or not alternate_words:
+                continue
+            key_benefit = min(benefit_words, key=lambda word: float(word.get("x0", 0)))
+            key_alternate = min(
+                alternate_words, key=lambda word: float(word.get("x0", 0))
+            )
+            if abs(float(key_benefit.get("x0", 0)) - float(key_alternate.get("x0", 0))) > 160:
+                continue
+            key_index = index
+            value_left = (
+                max(float(key_benefit.get("x1", 0)), float(key_alternate.get("x1", 0)))
+                + 8
+            )
+            break
+        if key_index is None:
+            continue
+        value_words = []
+        for row in rows[key_index:]:
+            if row is not rows[key_index]:
+                if any(float(word.get("x0", 0)) < value_left - 40 for word in row):
+                    break
+            value_words.extend(
+                word
+                for word in row
+                if float(word.get("x0", 0)) >= value_left - 4
+            )
+        value_words.sort(
+            key=lambda word: (float(word.get("top", 0)), float(word.get("x0", 0)))
+        )
+        tokens = [_word_token(word) for word in value_words]
+        for index, token in enumerate(tokens):
+            if token != "composite" or index + 1 >= len(tokens):
+                continue
+            if tokens[index + 1] != "fillings":
+                continue
+            for later in tokens[index + 2 :]:
+                if later == "this":
+                    break
+                if later in {"yes", "no"}:
+                    return "Yes" if later == "yes" else "No"
+    return ""
+
+
+def _metlife_crowns_downgrade(page_word_lists):
+    """Crowns Downgrade from Plan Provisions, Alternate Benefits.
+
+    The value for porcelain or veneer crowns on bicuspid teeth ends in Yes or No.
+    The porcelain or veneer materials sentence is not used.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        provisions_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "plan" in tokens and "provisions" in tokens:
+                provisions_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if provisions_top is None:
+            continue
+        key_index = None
+        value_left = None
+        for index, row in enumerate(rows):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= provisions_top:
+                continue
+            benefit_words = [word for word in row if _word_token(word) == "benefits"]
+            alternate_words = [
+                word for word in row if _word_token(word) == "alternate"
+            ]
+            if not benefit_words or not alternate_words:
+                continue
+            key_benefit = min(benefit_words, key=lambda word: float(word.get("x0", 0)))
+            key_alternate = min(
+                alternate_words, key=lambda word: float(word.get("x0", 0))
+            )
+            if abs(float(key_benefit.get("x0", 0)) - float(key_alternate.get("x0", 0))) > 160:
+                continue
+            key_index = index
+            value_left = (
+                max(float(key_benefit.get("x1", 0)), float(key_alternate.get("x1", 0)))
+                + 8
+            )
+            break
+        if key_index is None:
+            continue
+        value_words = []
+        for row in rows[key_index:]:
+            if row is not rows[key_index]:
+                if any(float(word.get("x0", 0)) < value_left - 40 for word in row):
+                    break
+            value_words.extend(
+                word
+                for word in row
+                if float(word.get("x0", 0)) >= value_left - 4
+            )
+        value_words.sort(
+            key=lambda word: (float(word.get("top", 0)), float(word.get("x0", 0)))
+        )
+        tokens = [_word_token(word) for word in value_words]
+        for index, token in enumerate(tokens):
+            if token != "crowns":
+                continue
+            saw_bicuspid = False
+            for later in tokens[index + 1 :]:
+                if later == "this":
+                    break
+                if later == "bicuspid":
+                    saw_bicuspid = True
+                    continue
+                if saw_bicuspid and later in {"yes", "no"}:
+                    return "Yes" if later == "yes" else "No"
+    return ""
+
+
+def _metlife_d4910_combined(page_word_lists):
+    """Frequency of D4910 combined with D1110 from Plan Provisions.
+
+    The key is Cleanings and Periodontal Maintenance. Maintenance may sit on
+    the next line. The value is the text to the right of that key.
+    """
+    for words in page_word_lists or []:
+        rows = _cluster_word_rows(words)
+        provisions_top = None
+        for row in rows:
+            tokens = {_word_token(word) for word in row}
+            if "plan" in tokens and "provisions" in tokens:
+                provisions_top = min(float(word.get("top", 0)) for word in row)
+                break
+        if provisions_top is None:
+            continue
+        key_index = None
+        value_left = None
+        for index, row in enumerate(rows):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if row_top <= provisions_top:
+                continue
+            left = [word for word in row if float(word.get("x0", 0)) < 580]
+            tokens = {_word_token(word) for word in left}
+            if not {"cleanings", "periodontal"} <= tokens:
+                continue
+            key_index = index
+            value_left = max(float(word.get("x1", 0)) for word in left) + 8
+            break
+        if key_index is None:
+            continue
+        value_words = []
+        prev_top = min(float(word.get("top", 0)) for word in rows[key_index])
+        for offset, row in enumerate(rows[key_index:]):
+            row_top = min(float(word.get("top", 0)) for word in row)
+            if offset and row_top - prev_top > 40:
+                break
+            left_words = [
+                word for word in row if float(word.get("x0", 0)) < value_left - 40
+            ]
+            if offset and left_words:
+                left_tokens = {_word_token(word) for word in left_words}
+                if not (offset == 1 and left_tokens == {"maintenance"}):
+                    break
+            value_words.extend(
+                word
+                for word in row
+                if float(word.get("x0", 0)) >= value_left - 4
+            )
+            prev_top = row_top
+        value_words.sort(
+            key=lambda word: (float(word.get("top", 0)), float(word.get("x0", 0)))
+        )
+        text = _clean_extracted(
+            " ".join(str(word.get("text") or "") for word in value_words)
+        )
+        if text:
+            return text
+    return ""
+
+
+def _metlife_start_date(page_word_lists):
+    """Date under Start Date. End Date is a different column label and is skipped."""
+    for words in page_word_lists or []:
+        for row in _cluster_word_rows(words):
+            tokens = {_word_token(word) for word in row}
+            if "start" not in tokens or "date" not in tokens:
+                continue
+            start = next(word for word in row if _word_token(word) == "start")
+            employer = next(
+                (word for word in row if _word_token(word) == "employer"),
+                None,
+            )
+            left = float(start.get("x0", 0)) - 4
+            right = (
+                float(employer.get("x0", 0)) - 6
+                if employer is not None and float(employer.get("x0", 0)) > left + 20
+                else left + 220
+            )
+            header_top = float(start.get("top", 0))
+            for top, text in _column_lines(words, left, right, header_top):
+                if top - header_top > 40:
+                    break
+                formatted = _format_mmddyyyy(text)
+                if formatted:
+                    return formatted
+    return ""
+
+
+def extract_metlife_fields_from_pdf_bytes(pdf_bytes):
+    """Fields read from a MetLife portal PDF. Other MetLife mappings are added later."""
+    text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
+    found = {"_plan_notes": []}
+    found["payer_id"] = "65978"
+    address = _metlife_mailing_address(text)
+    if address:
+        found["insurance_mailing_address"] = address
+    group_name, group_number = _metlife_employer_group(page_word_lists)
+    if group_name:
+        found["group_name"] = group_name
+    if group_number:
+        found["group_number"] = group_number
+    start_date = _metlife_start_date(page_word_lists)
+    if start_date:
+        found["effective_date_of_plan"] = start_date
+    network_status = _metlife_provider_network_status(page_word_lists)
+    if network_status:
+        found["provider_network_status"] = network_status
+    benefit_year = _metlife_benefit_period_year(page_word_lists)
+    if benefit_year:
+        found["calendar_or_fiscal_year"] = benefit_year
+    missing_tooth = _metlife_missing_tooth_clause(page_word_lists)
+    if missing_tooth:
+        found["missing_tooth_clause"] = missing_tooth
+    waiting_periods = _metlife_waiting_periods(page_word_lists)
+    if waiting_periods:
+        found["waiting_periods"] = waiting_periods
+    prep_or_seat = _metlife_paid_at_prep_or_seat(page_word_lists)
+    if prep_or_seat:
+        found["paid_at_prep_or_seat"] = prep_or_seat
+    coordination = _metlife_coordination_of_benefits(page_word_lists)
+    if coordination:
+        found["coordination_of_benefits"] = coordination
+    fillings_downgrade = _metlife_fillings_downgrade(page_word_lists)
+    if fillings_downgrade:
+        found["downgrades_posterior_composites"] = fillings_downgrade
+    crowns_downgrade = _metlife_crowns_downgrade(page_word_lists)
+    if crowns_downgrade:
+        found["crowns_downgrade"] = crowns_downgrade
+    d4910_combined = _metlife_d4910_combined(page_word_lists)
+    if d4910_combined:
+        found["frequency_d4910_d1110"] = d4910_combined
+    periodic_exams = _metlife_periodic_exams(page_word_lists)
+    if periodic_exams:
+        found["periodic_exams"] = periodic_exams
+    periodic_limit = _metlife_periodic_exams_limitations(page_word_lists)
+    if periodic_limit:
+        found["periodic_exams_limitations"] = periodic_limit
+    limited_exams = _metlife_limited_exams(page_word_lists)
+    if limited_exams:
+        found["limited_exams"] = limited_exams
+    limited_limit = _metlife_limited_exams_limitations(page_word_lists)
+    if limited_limit:
+        found["limited_exams_limitations"] = limited_limit
+    exam_history = _metlife_exam_history(page_word_lists)
+    if exam_history:
+        found["exam"] = exam_history
+    prophy_history = _metlife_prophy_history(page_word_lists)
+    if prophy_history:
+        found["prophy"] = prophy_history
+    bitewings_history = _metlife_bitewings_history(page_word_lists)
+    if bitewings_history:
+        found["bitewings"] = bitewings_history
+    fluoride_history = _metlife_fluoride_history(page_word_lists)
+    if fluoride_history:
+        found["fluoride"] = fluoride_history
+    pano_fmx_history = _metlife_pano_fmx_history(page_word_lists)
+    if pano_fmx_history:
+        found["pano_fmx"] = pano_fmx_history
+    fmx_pano_limit = _metlife_fmx_pano_limitations(page_word_lists)
+    if fmx_pano_limit:
+        found["fmx_pano_frequency_limitations"] = fmx_pano_limit
+    fmx_pano = _metlife_fmx_pano_frequency(page_word_lists)
+    if fmx_pano:
+        found["fmx_pano_frequency"] = fmx_pano
+    fmx_shared = _metlife_fmx_pano_shared_freq(page_word_lists)
+    if fmx_shared:
+        found["fmx_pano_shared_freq"] = fmx_shared
+    pas_d0220 = _metlife_pas_d0220(page_word_lists)
+    if pas_d0220:
+        found["pas_d0220"] = pas_d0220
+    pas_limit = _metlife_pas_d0220_limitations(page_word_lists)
+    if pas_limit:
+        found["pas_d0220_limitations"] = pas_limit
+    bitewings_limit = _metlife_bitewings_limitations(page_word_lists)
+    if bitewings_limit:
+        found["bitewings_d0274_limitations"] = bitewings_limit
+    bitewings = _metlife_bitewings(page_word_lists)
+    if bitewings:
+        found["bitewings_d0274"] = bitewings
+    prophy = _metlife_prophy(page_word_lists)
+    if prophy:
+        found["prophy_coverage"] = prophy
+    prophy_limit = _metlife_prophy_limitations(page_word_lists)
+    if prophy_limit:
+        found["prophy_limitations"] = prophy_limit
+    fluoride_limit = _metlife_fluoride_limitations(page_word_lists)
+    if fluoride_limit:
+        found["fluoride_d1206_limitations"] = fluoride_limit
+    fluoride = _metlife_fluoride(page_word_lists)
+    if fluoride:
+        found["fluoride_d1206"] = fluoride
+    fluoride_age = _metlife_fluoride_age_limit(page_word_lists)
+    if fluoride_age:
+        found["age_limit_fluoride"] = fluoride_age
+    sealants = _metlife_sealants(page_word_lists)
+    if sealants:
+        found["sealants_d1351"] = sealants
+    sealants_limit = _metlife_sealants_limitations(page_word_lists)
+    if sealants_limit:
+        found["sealants_limitations"] = sealants_limit
+    sealants_age = _metlife_sealants_age_limit(page_word_lists)
+    if sealants_age:
+        found["age_limit_sealants"] = sealants_age
+    perm_molars = _metlife_perm_molars_only(page_word_lists)
+    if perm_molars:
+        found["perm_molars_only"] = perm_molars
+    posterior = _metlife_posterior_composite(page_word_lists)
+    if posterior:
+        found["posterior_composite_d2391"] = posterior
+    posterior_limit = _metlife_posterior_composite_limitations(page_word_lists)
+    if posterior_limit:
+        found["posterior_composite_d2391_limitations"] = posterior_limit
+    endo_limit = _metlife_endo_d3310_limitations(page_word_lists)
+    if endo_limit:
+        found["endo_d3310_limitations"] = endo_limit
+    endo_d3310 = _metlife_endo_d3310(page_word_lists)
+    if endo_d3310:
+        found["endo_d3310"] = endo_d3310
+    simple_extraction = _metlife_simple_extraction(page_word_lists)
+    if simple_extraction:
+        found["simple_extraction_d7140"] = simple_extraction
+    simple_extraction_limit = _metlife_simple_extraction_limitations(page_word_lists)
+    if simple_extraction_limit:
+        found["simple_extraction_d7140_limitations"] = simple_extraction_limit
+    surgical_limit = _metlife_surgical_extraction_limitations(page_word_lists)
+    if surgical_limit:
+        found["surgical_extraction_d7210_limitations"] = surgical_limit
+    surgical = _metlife_surgical_extraction(page_word_lists)
+    if surgical:
+        found["surgical_extraction_d7210"] = surgical
+    bone_graft = _metlife_bone_graft(page_word_lists)
+    if bone_graft:
+        found["bone_graft_d7953"] = bone_graft
+    bone_graft_limit = _metlife_bone_graft_limitations(page_word_lists)
+    if bone_graft_limit:
+        found["bone_graft_d7953_limitations"] = bone_graft_limit
+    perio_maint_limit = _metlife_perio_maint_limitations(page_word_lists)
+    if perio_maint_limit:
+        found["perio_maint_limitations"] = perio_maint_limit
+    perio_maint = _metlife_perio_maint(page_word_lists)
+    if perio_maint:
+        found["perio_maint"] = perio_maint
+    srp = _metlife_srp(page_word_lists)
+    if srp:
+        found["srp_d4341"] = srp
+    srp_limit = _metlife_srp_limitations(page_word_lists)
+    if srp_limit:
+        found["srp_d4341_limitations"] = srp_limit
+    arestin_limit = _metlife_arestin_limitations(page_word_lists)
+    if arestin_limit:
+        found["arestin_d4381_limitations"] = arestin_limit
+    arestin = _metlife_arestin(page_word_lists)
+    if arestin:
+        found["arestin_d4381"] = arestin
+    fmd = _metlife_fmd(page_word_lists)
+    if fmd:
+        found["fmd_d4355"] = fmd
+    fmd_limit = _metlife_fmd_limitations(page_word_lists)
+    if fmd_limit:
+        found["fmd_d4355_limitations"] = fmd_limit
+    crown = _metlife_crown(page_word_lists)
+    if crown:
+        found["crown_d2740"] = crown
+    crown_limit = _metlife_crown_limitations(page_word_lists)
+    if crown_limit:
+        found["crown_d2740_limitations"] = crown_limit
+    buildup_limit = _metlife_buildup_limitations(page_word_lists)
+    if buildup_limit:
+        found["buildup_d2950_limitations"] = buildup_limit
+    buildup = _metlife_buildup(page_word_lists)
+    if buildup:
+        found["buildup_d2950"] = buildup
+    denture = _metlife_denture(page_word_lists)
+    if denture:
+        found["denture_d5110"] = denture
+    denture_limit = _metlife_denture_limitations(page_word_lists)
+    if denture_limit:
+        found["denture_d5110_limitations"] = denture_limit
+    implant_limit = _metlife_implant_limitations(page_word_lists)
+    if implant_limit:
+        found["implant_d6010_limitations"] = implant_limit
+    implant = _metlife_implant(page_word_lists)
+    if implant:
+        found["implant_d6010"] = implant
+    abutment = _metlife_abutment(page_word_lists)
+    if abutment:
+        found["abutment_d6057"] = abutment
+    abutment_limit = _metlife_abutment_limitations(page_word_lists)
+    if abutment_limit:
+        found["abutment_d6057_limitations"] = abutment_limit
+    implant_crown_limit = _metlife_implant_crown_limitations(page_word_lists)
+    if implant_crown_limit:
+        found["implant_crown_d6058_limitations"] = implant_crown_limit
+    implant_crown = _metlife_implant_crown(page_word_lists)
+    if implant_crown:
+        found["implant_crown_d6058"] = implant_crown
+    palliative = _metlife_palliative(page_word_lists)
+    if palliative:
+        found["palliative_d9110"] = palliative
+    palliative_limit = _metlife_palliative_limitations(page_word_lists)
+    if palliative_limit:
+        found["palliative_d9110_limitations"] = palliative_limit
+    sedation_limit = _metlife_sedation_limitations(page_word_lists)
+    if sedation_limit:
+        found["sedation_d9223_limitations"] = sedation_limit
+    sedation = _metlife_sedation(page_word_lists)
+    if sedation:
+        found["sedation_d9223"] = sedation
+    nitrous = _metlife_nitrous(page_word_lists)
+    if nitrous:
+        found["nitrous_d9230"] = nitrous
+    nitrous_limit = _metlife_nitrous_limitations(page_word_lists)
+    if nitrous_limit:
+        found["nitrous_d9230_limitations"] = nitrous_limit
+    nightguard_limit = _metlife_nightguard_limitations(page_word_lists)
+    if nightguard_limit:
+        found["nightguard_d9944_limitations"] = nightguard_limit
+    nightguard = _metlife_nightguard(page_word_lists)
+    if nightguard:
+        found["nightguard_d9944"] = nightguard
+    quads_one_day = _metlife_quads_allowed_one_day(page_word_lists)
+    if quads_one_day:
+        found["quads_allowed_one_day"] = quads_one_day
+    annual_max = _metlife_annual_max_amount(page_word_lists)
+    if annual_max:
+        found["annual_max_amount"] = annual_max
+    annual_remaining = _metlife_annual_max_remaining(page_word_lists)
+    if annual_remaining:
+        found["annual_max_remaining"] = annual_remaining
+    ortho_lifetime = _metlife_ortho_lifetime_max(page_word_lists)
+    if ortho_lifetime:
+        found["ortho_lifetime_max"] = ortho_lifetime
+    ortho_ltm_remaining = _metlife_ortho_ltm_remaining(page_word_lists)
+    if ortho_ltm_remaining:
+        found["ortho_ltm_remaining"] = ortho_ltm_remaining
+    max_applies = _metlife_max_applies_to_preventative(page_word_lists)
+    if max_applies:
+        found["preventative_subject_to_annual_max"] = max_applies
+    preventative = _metlife_preventative(page_word_lists)
+    if preventative:
+        found["preventative"] = preventative
+    basic = _metlife_basic(page_word_lists)
+    if basic:
+        found["basic"] = basic
+    major = _metlife_major(page_word_lists)
+    if major:
+        found["major"] = major
+    endo = _metlife_endo(page_word_lists)
+    if endo:
+        found["endo"] = endo
+    perio = _metlife_perio(page_word_lists)
+    if perio:
+        found["perio"] = perio
+    oral_surgery = _metlife_oral_surgery(page_word_lists)
+    if oral_surgery:
+        found["oral_surgery"] = oral_surgery
+    orthodontics = _metlife_orthodontics(page_word_lists)
+    if orthodontics:
+        found["orthodontics_coverage"] = orthodontics
+    ortho_deductible = _metlife_ortho_deductible(page_word_lists)
+    if ortho_deductible:
+        found["ortho_deductible"] = ortho_deductible
+    ortho_age = _metlife_ortho_age_limits(page_word_lists)
+    if ortho_age:
+        found["ortho_age_limits"] = ortho_age
+    individual_deductible = _metlife_individual_deductible(page_word_lists)
+    if individual_deductible:
+        found["individual_deductible"] = individual_deductible
+    individual_remaining = _metlife_individual_deductible_remaining(page_word_lists)
+    if individual_remaining:
+        found["individual_deductible_met"] = individual_remaining
+    family_deductible = _metlife_family_deductible(page_word_lists)
+    if family_deductible:
+        found["family_deductible"] = family_deductible
+    family_remaining = _metlife_family_deductible_remaining(page_word_lists)
+    if family_remaining:
+        found["family_deductible_met"] = family_remaining
+    applies = _metlife_deductible_applies_to(page_word_lists)
+    if applies:
+        found["deductible_applies_to"] = applies
+    return text, found
+
+
 def extract_text_from_pdf_bytes(pdf_bytes):
     text, _words, _pages = _read_pdf_text_and_words(pdf_bytes)
     return text
@@ -2565,7 +5052,10 @@ def fill_missing_fields(current_values, extracted_values):
             extracted = ""
         if current:
             filled[key] = current
-        elif extracted and key not in HISTORY_MANUAL_FIELD_KEYS:
+        elif extracted and (
+            key in {"exam", "prophy", "bitewings", "fluoride", "pano_fmx"}
+            or key not in HISTORY_MANUAL_FIELD_KEYS
+        ):
             filled[key] = extracted
             updates[key] = extracted
         else:
@@ -2629,14 +5119,22 @@ def _location_doctor_value(location, provider):
 
 
 def _manual_keys(values):
-    """Field keys typed on the form. History is always typed."""
+    """Field keys typed on the form.
+
+    History values filled from a PDF stay regular. A value typed into a
+    History field is bold. Verified By and Date Verified stay typed.
+    """
     raw = (values or {}).get("_manual_fields") or []
     if isinstance(raw, str):
         raw = [raw]
     keys = set()
     if isinstance(raw, (list, tuple, set)):
         keys = {str(item).strip() for item in raw if str(item).strip()}
-    keys.update(HISTORY_MANUAL_FIELD_KEYS)
+    keys.update(
+        key
+        for key in HISTORY_MANUAL_FIELD_KEYS
+        if key not in HISTORY_PDF_FIELD_KEYS
+    )
     return keys
 
 
@@ -3301,7 +5799,7 @@ PAGE_TEMPLATE = """
         }
         .form-group { margin-bottom: 0; }
         label { display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.92em; }
-        input[type="text"], input[type="date"], input[type="file"] {
+        input[type="text"], input[type="date"], input[type="file"], select {
             width: 100%;
             padding: 10px 12px;
             border: 2px solid #ddd;
@@ -3556,7 +6054,7 @@ PAGE_TEMPLATE = """
     <div class="main-content">
         <div class="section">
             <h2>Imagen Row Form</h2>
-            <p class="hint">Values from the allocation Link fill in automatically. Upload a PDF to fill matching fields. A text field is added only when an output-PDF row says “Other - See plan notes” and that note is not already in the PDF. Preview fills the other matching fields and opens the PDF.</p>
+            <p class="hint">Values from the allocation Link fill in automatically. Select the PDF source before uploading a file. A text field is added only when an output-PDF row says “Other - See plan notes” and that note is not already in the PDF. Preview fills the other matching fields and opens the PDF.</p>
             <form id="imagen-row-form">
                 <div class="form-toolbar">
                     <button type="button" class="secondary" id="edit-filled-btn">Edit filled fields</button>
@@ -3571,7 +6069,9 @@ PAGE_TEMPLATE = """
                         <p class="requirement-note">Required for Process EV Form and Process BV form.</p>
                         <div class="form-grid">
                             {% for section_title, section_fields in ev_sections %}
+                            {% if section_title %}
                             <h3 class="form-section-title">{{ section_title }}</h3>
+                            {% endif %}
                             {% for key, label in section_fields %}
                             <div class="form-group">
                                 <label for="{{ key }}">{{ label }}</label>
@@ -3587,7 +6087,9 @@ PAGE_TEMPLATE = """
                         <p class="requirement-note">Required for Process BV form.</p>
                         <div class="form-grid">
                             {% for section_title, section_fields in bv_sections %}
+                            {% if section_title %}
                             <h3 class="form-section-title">{{ section_title }}</h3>
+                            {% endif %}
                             {% for key, label in section_fields %}
                             <div class="form-group">
                                 <label for="{{ key }}">{{ label }}</label>
@@ -3602,9 +6104,18 @@ PAGE_TEMPLATE = """
                     <input type="hidden" id="manual_fields" name="manual_fields" value="[]">
                     <div class="form-footer">
                         <div class="upload-box">
+                            <div class="form-group">
+                                <label for="pdf_source">PDF source</label>
+                                <select id="pdf_source" name="pdf_source">
+                                    <option value="">Select PDF source</option>
+                                    {% for value, label in pdf_sources %}
+                                    <option value="{{ value }}">{{ label }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
                             <div class="form-group" style="margin-bottom: 0;">
                                 <label for="pdf">Upload PDF</label>
-                                <input type="file" id="pdf" name="pdf" accept="application/pdf,.pdf">
+                                <input type="file" id="pdf" name="pdf" accept="application/pdf,.pdf" disabled>
                             </div>
                         </div>
                     </div>
@@ -3646,6 +6157,7 @@ PAGE_TEMPLATE = """
         const previewLoaderText = document.getElementById('preview-loader-text');
         let previewObjectUrl = null;
         let filledFieldsEditable = false;
+        const pdfFilledKeys = new Set();
 
         function lockFilledInput(input) {
             if (!input || input.type !== 'text') return;
@@ -3895,20 +6407,19 @@ PAGE_TEMPLATE = """
                     return { ok: false, updated: [], planNotes: [] };
                 }
                 const values = payload.values || {};
-                const wasEmpty = {};
-                form.querySelectorAll('input[type="text"]').forEach(function (input) {
-                    if (!String(input.value || '').trim()) wasEmpty[input.id] = true;
-                });
                 Object.keys(values).forEach(function (key) {
                     const input = document.getElementById(key);
-                    if (!input) return;
+                    if (!input || input.type === 'date') return;
+                    const before = String(input.value || '').trim();
                     const next = values[key] || '';
-                    if (input.type === 'date') return;
                     input.value = next;
                     const picker = document.getElementById(key + '_picker');
                     if (picker) picker.value = toIsoDate(next);
-                    if (!filledFieldsEditable && wasEmpty[key] && String(next).trim()) {
-                        lockFilledInput(input);
+                    if (!before && String(next).trim()) {
+                        pdfFilledKeys.add(key);
+                        if (!filledFieldsEditable && input.type === 'text') {
+                            lockFilledInput(input);
+                        }
                     }
                 });
                 renderPlanNoteFields(payload.plan_notes || []);
@@ -3950,8 +6461,11 @@ PAGE_TEMPLATE = """
                     );
                 } else if (filled.updated.length) {
                     showStatus('Filled from PDF: ' + filled.updated.join(', '), 'success');
-                } else {
+                } else if (document.getElementById('pdf_source').value === 'denticon') {
                     showStatus('Details filled from the PDF.', 'success');
+                } else {
+                    statusEl.className = 'status';
+                    statusEl.textContent = '';
                 }
             } finally {
                 setPreviewLoading(false);
@@ -3964,6 +6478,38 @@ PAGE_TEMPLATE = """
                 }
             }
         }
+
+        function clearPdfFilledFields() {
+            pdfFilledKeys.forEach(function (key) {
+                const input = document.getElementById(key);
+                if (!input) return;
+                input.value = '';
+                if (input.type === 'text') {
+                    input.readOnly = false;
+                    delete input.dataset.filledLock;
+                }
+                manualFields.delete(key);
+                const picker = document.getElementById(key + '_picker');
+                if (picker) {
+                    picker.value = '';
+                    picker.disabled = false;
+                }
+            });
+            pdfFilledKeys.clear();
+            syncManualFields();
+            const graftSource = document.getElementById('bone_graft_d7953_source');
+            if (graftSource) graftSource.value = '';
+            renderPlanNoteFields([]);
+            const pdfInput = document.getElementById('pdf');
+            if (pdfInput) pdfInput.value = '';
+            clearFieldValidation();
+            updateProcessButton();
+        }
+
+        document.getElementById('pdf_source').addEventListener('change', function () {
+            clearPdfFilledFields();
+            document.getElementById('pdf').disabled = !this.value;
+        });
 
         document.getElementById('pdf').addEventListener('change', fillUploadedPdfNow);
 
@@ -4183,6 +6729,7 @@ def render_page(values, error=""):
         PAGE_TEMPLATE,
         ev_sections=EV_FIELD_SECTIONS,
         bv_sections=BV_FIELD_SECTIONS,
+        pdf_sources=PDF_SOURCE_CHOICES,
         pdf_only_fields=PDF_ONLY_FIELDS,
         date_fields=DATE_FIELD_KEYS,
         ev_field_keys=EV_FORM_FIELD_KEYS,

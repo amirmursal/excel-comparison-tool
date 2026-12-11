@@ -368,6 +368,8 @@ AIRPAY_NOT_TO_WORK_LOCATIONS = {
     "kurt r k kwiatkowski, dds",
     "kurt r. kwiatkowski, dds",
     "kurt r kwiatkowski, dds",
+    "laguna family dentistry",
+    "maple city dentistry",
     "medical center dental",
     "nathan j wong",
     "nathan j wong dds inc.",
@@ -7335,8 +7337,16 @@ def imagen_row_extract_pdf():
     )
     if name_error:
         return jsonify({"error": name_error}), 400
+    source = imagen_row_form.pdf_source_from_form(request.form)
+    if not source:
+        return jsonify({"error": "Select a PDF source before uploading."}), 400
+    reader = (
+        imagen_row_form.extract_metlife_fields_from_pdf_bytes
+        if source == imagen_row_form.PDF_SOURCE_METLIFE
+        else imagen_row_form.extract_fields_from_pdf_bytes
+    )
     try:
-        text, extracted = imagen_row_form.extract_fields_from_pdf_bytes(pdf.read())
+        text, extracted = reader(pdf.read())
     except Exception as exc:
         return jsonify({"error": f"Could not read PDF: {exc}"}), 400
     if not str(text or "").strip() and not extracted:

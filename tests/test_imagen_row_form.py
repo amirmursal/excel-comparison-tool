@@ -1,0 +1,4847 @@
+import io
+import os
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+import imagen_row_form  # noqa: E402
+
+
+SAMPLE_TEXT = """
+Patient Name: Jane Doe
+Patient DOB: 01/15/2010
+Subscriber Name: John Doe
+Subscriber DOB: 03/02/1980
+(PMS) Subscriber ID: 12345
+(PMS) Payer: Aetna
+Appointment Date: 10/06/2026
+Provider Name: Dr. Smith
+Location: Main Office
+(PMS) Patient ID: 67890
+"""
+
+
+class ImagenRowFormHelpersTest(unittest.TestCase):
+    def test_extract_fields_from_labeled_text(self):
+        found = imagen_row_form.extract_fields_from_text(SAMPLE_TEXT)
+        self.assertEqual(found["patient_name"], "Jane Doe")
+        self.assertEqual(found["patient_dob"], "01/15/2010")
+        self.assertEqual(found["subscriber_name"], "John Doe")
+        self.assertEqual(found["subscriber_dob"], "03/02/1980")
+        self.assertEqual(found["pms_subscriber_id"], "12345")
+        self.assertEqual(found["pms_payer"], "Aetna")
+        self.assertEqual(found["appointment_date"], "10/06/2026")
+        self.assertEqual(found["provider_name"], "Dr. Smith")
+        self.assertEqual(found["location"], "Main Office")
+        self.assertEqual(found["pms_patient_id"], "67890")
+
+    def test_fill_missing_does_not_overwrite(self):
+        filled, updates = imagen_row_form.fill_missing_fields(
+            {
+                "patient_name": "Jane Doe",
+                "patient_dob": "",
+                "exam": "01/2024",
+            },
+            {"patient_name": "Other", "patient_dob": "01/15/2010"},
+        )
+        self.assertEqual(filled["patient_name"], "Jane Doe")
+        self.assertEqual(filled["patient_dob"], "01/15/2010")
+        self.assertEqual(filled["exam"], "01/2024")
+        self.assertNotIn("patient_name", updates)
+        self.assertEqual(updates["patient_dob"], "01/15/2010")
+
+    def test_extract_maps_labeled_columns_and_skips_procedure_rows(self):
+        text = """
+Insurance Mailing Address: 123 Main St
+Payer ID #: PAYER99
+Group Name: Acme Group
+Group No. GN-42
+Member block Group No: 998877
+Provider Network Status: In Network
+Coordination of Benefits: Primary
+Effective Date of Plan: 01/01/2026
+Annual Max Remaining: $1200
+Individual Deductible Remaining: $50
+Family Deductible Remaining: $100
+Does Max Apply to Preventative: No
+Missing Tooth Clause? Y/N: Y
+FMX/Pano Shared freq? Yes/No: Yes
+Perm Molars only?: Yes
+Fillings Downgrade(D2391): No
+Crowns Downgrade: To metal
+Paid at Prep or Seat Date?: Seat
+Frequency of D4910 combined with D1110?: Combined
+How many quads allowed in one day?: 2
+Ortho LTM Remaining: $500
+Exam: 01/2024
+Prophy: 02/2024
+Bitewings: 03/2024
+Fluoride: 04/2024
+Pano/ FMX: 05/2024
+Verified By: Agent Smith
+Date Verified: 11/28/2026
+Prophy (D1120 or D1110) 100%
+Fluoride (D1206) 100%
+Bitewings (D0274) 1 per year
+Periodic Exams (D0120) 2 per year
+"""
+        found = imagen_row_form.extract_fields_from_text(text)
+        self.assertEqual(found["insurance_mailing_address"], "123 Main St")
+        self.assertEqual(found["payer_id"], "PAYER99")
+        self.assertEqual(found["group_name"], "Acme Group")
+        plan = imagen_row_form.extract_fields_from_text(
+            "Plan ID 56910 Group No 00028654 Dental/Medical Dental Plan Type PPO\n"
+            "Insurance Plan ID : 99999\n"
+        )
+        self.assertEqual(plan["plan_id"], "56910")
+        self.assertEqual(
+            imagen_row_form._plan_id_from_words(
+                [
+                    {"text": "Plan", "x0": 24, "x1": 40, "top": 80},
+                    {"text": "ID", "x0": 43, "x1": 55, "top": 80},
+                    {"text": "56910", "x0": 91, "x1": 120, "top": 80},
+                    {"text": "Group", "x0": 165, "x1": 190, "top": 80},
+                    {"text": "No", "x0": 191, "x1": 205, "top": 80},
+                    {"text": "00028654", "x0": 231, "x1": 280, "top": 80},
+                ]
+            ),
+            "56910",
+        )
+        self.assertEqual(found["group_number"], "GN-42")
+        placed = imagen_row_form._group_no_from_words(
+            [
+                {"text": "Group", "x0": 10, "x1": 42, "top": 100},
+                {"text": "No.", "x0": 46, "x1": 64, "top": 101},
+                {"text": "554433", "x0": 220, "x1": 270, "top": 100},
+            ]
+        )
+        self.assertEqual(placed, "554433")
+        below = imagen_row_form._group_no_from_words(
+            [
+                {"text": "Group", "x0": 10, "x1": 42, "top": 100},
+                {"text": "No", "x0": 46, "x1": 64, "top": 100},
+                {"text": "776655", "x0": 40, "x1": 90, "top": 118},
+            ]
+        )
+        self.assertEqual(below, "776655")
+        address = imagen_row_form._carrier_column_values(
+            [
+                [
+                    {"text": "Carrier", "x0": 23, "x1": 60, "top": 82},
+                    {"text": "Employer", "x0": 308, "x1": 360, "top": 82},
+                    {"text": "ID#:", "x0": 23, "x1": 40, "top": 97},
+                    {"text": "1537", "x0": 44, "x1": 70, "top": 97},
+                    {"text": "UCCI", "x0": 23, "x1": 45, "top": 106},
+                    {"text": "INN", "x0": 48, "x1": 70, "top": 106},
+                    {"text": "PO", "x0": 23, "x1": 38, "top": 115},
+                    {"text": "Box", "x0": 42, "x1": 58, "top": 115},
+                    {"text": "69421", "x0": 62, "x1": 95, "top": 115},
+                    {"text": "Harrisburg,", "x0": 23, "x1": 70, "top": 124},
+                    {"text": "PA", "x0": 74, "x1": 88, "top": 124},
+                    {"text": "17106", "x0": 92, "x1": 120, "top": 124},
+                    {"text": "800-332-0366", "x0": 23, "x1": 90, "top": 133},
+                    {"text": "Annv.Dt.(M/D)", "x0": 23, "x1": 90, "top": 177},
+                    {"text": "Comcast/NBC", "x0": 308, "x1": 370, "top": 106},
+                ]
+            ]
+        )
+        self.assertEqual(
+            address["insurance_mailing_address"],
+            "PO Box 69421, Harrisburg, PA 17106",
+        )
+        self.assertEqual(
+            address["carrier_phone"],
+            "800-332-0366",
+        )
+        group_name = imagen_row_form._group_name_from_employer(
+            [
+                [
+                    {"text": "Carrier", "x0": 23, "x1": 60, "top": 82},
+                    {"text": "Employer", "x0": 308, "x1": 360, "top": 82},
+                    {"text": "ID#:", "x0": 308, "x1": 330, "top": 97},
+                    {"text": "2394", "x0": 334, "x1": 360, "top": 97},
+                    {"text": "Comcast/NBC", "x0": 308, "x1": 360, "top": 106},
+                    {"text": "Universal-", "x0": 364, "x1": 410, "top": 106},
+                    {"text": "$2000", "x0": 414, "x1": 450, "top": 106},
+                    {"text": "Max", "x0": 454, "x1": 480, "top": 106},
+                    {"text": ",", "x0": 308, "x1": 312, "top": 124},
+                ]
+            ]
+        )
+        self.assertEqual(group_name, "Comcast/NBC Universal")
+        filled, updates = imagen_row_form.fill_missing_fields(
+            {"pms_payer": "DD Michigan"},
+            {"carrier_phone": address["carrier_phone"]},
+        )
+        self.assertEqual(filled["insurance_company_phone"], "DD Michigan, 800-332-0366")
+        self.assertEqual(updates["insurance_company_phone"], "DD Michigan, 800-332-0366")
+        self.assertEqual(
+            imagen_row_form._anniversary_year_label("01/01"),
+            "01/01 - 12/31",
+        )
+        self.assertEqual(
+            imagen_row_form._anniversary_from_text(
+                "Annv.Dt.(M/D) 01/01 Effective Date"
+            ),
+            "01/01 - 12/31",
+        )
+        self.assertEqual(
+            imagen_row_form._anniversary_from_words(
+                [
+                    [
+                        {"text": "Annv.Dt.(M/D)", "x0": 24, "x1": 88, "top": 177.5},
+                        {"text": "01/01", "x0": 91, "x1": 120, "top": 177.8},
+                        {"text": "Effective", "x0": 165, "x1": 200, "top": 178},
+                    ]
+                ]
+            ),
+            "01/01 - 12/31",
+        )
+        self.assertEqual(
+            imagen_row_form._plan_maximum_from_text(
+                "Plan Ortho Maximum $2,000.00\nPlan Maximum $2,000.00 $99,999.00"
+            ),
+            "$2,000.00",
+        )
+        self.assertEqual(
+            imagen_row_form._plan_maximum_from_words(
+                [
+                    [
+                        {"text": "Individual", "x0": 194, "x1": 240, "top": 239},
+                        {"text": "Family", "x0": 286, "x1": 320, "top": 239},
+                        {"text": "Plan", "x0": 20, "x1": 38, "top": 257},
+                        {"text": "Maximum", "x0": 39, "x1": 80, "top": 257},
+                        {"text": "$2,000.00", "x0": 194, "x1": 240, "top": 257},
+                        {"text": "$99,999.00", "x0": 286, "x1": 340, "top": 257},
+                        {"text": "Plan", "x0": 20, "x1": 38, "top": 293},
+                        {"text": "Ortho", "x0": 39, "x1": 62, "top": 293},
+                        {"text": "Maximum", "x0": 63, "x1": 110, "top": 293},
+                        {"text": "$2,000.00", "x0": 194, "x1": 240, "top": 293},
+                    ]
+                ]
+            ),
+            "$2,000.00",
+        )
+        ortho_pages = [
+            [
+                {"text": "Individual", "x0": 194, "x1": 240, "top": 239},
+                {"text": "Family", "x0": 286, "x1": 320, "top": 239},
+                {"text": "Plan", "x0": 20, "x1": 38, "top": 257},
+                {"text": "Maximum", "x0": 39, "x1": 80, "top": 257},
+                {"text": "$2,000.00", "x0": 194, "x1": 240, "top": 257},
+                {"text": "$99,999.00", "x0": 286, "x1": 340, "top": 257},
+                {"text": "Plan", "x0": 20, "x1": 38, "top": 293},
+                {"text": "Ortho", "x0": 39, "x1": 62, "top": 293},
+                {"text": "Maximum", "x0": 63, "x1": 110, "top": 293},
+                {"text": "$1,500.00", "x0": 194, "x1": 240, "top": 293},
+                {"text": "$3,000.00", "x0": 286, "x1": 340, "top": 293},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._plan_ortho_maximum_from_words(ortho_pages),
+            "$1,500.00",
+        )
+        self.assertEqual(
+            imagen_row_form._plan_maximum_from_words(ortho_pages),
+            "$2,000.00",
+        )
+        self.assertEqual(
+            imagen_row_form._plan_deductible_from_text(
+                "Plan Deductible $50.00 $100.00"
+            ),
+            "$50.00",
+        )
+        self.assertEqual(
+            imagen_row_form._plan_deductible_from_words(
+                [
+                    [
+                        {"text": "Individual", "x0": 194, "x1": 240, "top": 239},
+                        {"text": "Family", "x0": 286, "x1": 320, "top": 239},
+                        {"text": "Plan", "x0": 20, "x1": 38, "top": 275},
+                        {"text": "Deductible", "x0": 39, "x1": 90, "top": 275},
+                        {"text": "$50.00", "x0": 194, "x1": 240, "top": 275},
+                        {"text": "$100.00", "x0": 286, "x1": 330, "top": 275},
+                    ]
+                ]
+            ),
+            "$50.00",
+        )
+        self.assertEqual(
+            imagen_row_form._plan_deductible_from_words(
+                [
+                    [
+                        {"text": "Individual", "x0": 194, "x1": 240, "top": 239},
+                        {"text": "Family", "x0": 286, "x1": 320, "top": 239},
+                        {"text": "Plan", "x0": 20, "x1": 38, "top": 275},
+                        {"text": "Deductible", "x0": 39, "x1": 90, "top": 275},
+                        {"text": "$50.00", "x0": 194, "x1": 240, "top": 275},
+                        {"text": "$100.00", "x0": 286, "x1": 330, "top": 275},
+                    ]
+                ],
+                column="family",
+            ),
+            "$100.00",
+        )
+        self.assertEqual(
+            imagen_row_form._deductible_applies_categories(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "Diagnostic", "x0": 20, "x1": 57, "top": 377},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 377},
+                        {"text": "Preventive", "x0": 20, "x1": 58, "top": 487},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 487},
+                        {"text": "Restorative", "x0": 20, "x1": 61, "top": 553},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 553},
+                        {"text": "Restorative:", "x0": 20, "x1": 63, "top": 597},
+                        {"text": "Crowns", "x0": 66, "x1": 95, "top": 597},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 597},
+                        {"text": "Code", "x0": 20, "x1": 40, "top": 620},
+                        {"text": "Ded.", "x0": 176, "x1": 190, "top": 620},
+                        {"text": "Waived", "x0": 192, "x1": 215, "top": 620},
+                        {"text": "Frequency", "x0": 280, "x1": 320, "top": 620},
+                        {"text": "Limitation", "x0": 324, "x1": 370, "top": 620},
+                        {"text": "*", "x0": 20, "x1": 26, "top": 640},
+                        {"text": "D7953", "x0": 30, "x1": 55, "top": 640},
+                        {"text": "-", "x0": 58, "x1": 64, "top": 640},
+                        {"text": "Bone", "x0": 68, "x1": 90, "top": 640},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 640},
+                        {"text": "Orthodontics", "x0": 20, "x1": 65, "top": 660},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 660},
+                        {"text": "NO", "x0": 283, "x1": 296, "top": 660},
+                        {"text": "Frequency", "x0": 20, "x1": 60, "top": 700},
+                        {"text": "Limitation", "x0": 64, "x1": 110, "top": 700},
+                    ]
+                ]
+            ),
+            "Restorative, Restorative: Crowns, Orthodontics",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Diagnostic", "x0": 20, "x1": 57, "top": 377},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 377},
+                        {"text": "100", "x0": 264, "x1": 278, "top": 377},
+                        {"text": "Twice", "x0": 284, "x1": 306, "top": 377},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 399},
+                        {"text": "Limited", "x0": 62, "x1": 88, "top": 399},
+                        {"text": "Exam", "x0": 90, "x1": 112, "top": 399},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 399},
+                        {"text": "80", "x0": 264, "x1": 274, "top": 399},
+                        {"text": "Preventive", "x0": 20, "x1": 58, "top": 487},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 487},
+                        {"text": "90", "x0": 264, "x1": 274, "top": 487},
+                        {"text": "Restorative", "x0": 20, "x1": 61, "top": 553},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 553},
+                        {"text": "85", "x0": 268, "x1": 278, "top": 553},
+                        {"text": "Restorative:", "x0": 20, "x1": 63, "top": 597},
+                        {"text": "Crowns", "x0": 66, "x1": 95, "top": 597},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 597},
+                        {"text": "70", "x0": 268, "x1": 278, "top": 597},
+                    ]
+                ],
+                "Diagnostic",
+            ),
+            "100",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                        {"text": "Diagnostic", "x0": 20, "x1": 57, "top": 377},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 377},
+                        {"text": "100", "x0": 264, "x1": 278, "top": 377},
+                        {"text": "Twice", "x0": 284, "x1": 305, "top": 377},
+                        {"text": "per", "x0": 307, "x1": 318, "top": 377},
+                        {"text": "Benefit", "x0": 320, "x1": 350, "top": 377},
+                        {"text": "Year", "x0": 284, "x1": 305, "top": 386},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 399},
+                        {"text": "Limited", "x0": 62, "x1": 88, "top": 399},
+                        {"text": "Exam", "x0": 90, "x1": 112, "top": 399},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 399},
+                        {"text": "Other", "x0": 284, "x1": 305, "top": 399},
+                    ]
+                ],
+                "Diagnostic",
+            ),
+            "Twice per Benefit Year",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Diagnostic", "x0": 20, "x1": 57, "top": 377},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 377},
+                        {"text": "90", "x0": 264, "x1": 274, "top": 377},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 399},
+                        {"text": "Limited", "x0": 62, "x1": 88, "top": 399},
+                        {"text": "Exam", "x0": 90, "x1": 112, "top": 399},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 399},
+                        {"text": "100", "x0": 264, "x1": 278, "top": 399},
+                    ]
+                ],
+                "Diagnostic: Limited Exam",
+            ),
+            "100",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                        {"text": "Diagnostic", "x0": 20, "x1": 57, "top": 377},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 377},
+                        {"text": "Twice", "x0": 284, "x1": 305, "top": 377},
+                        {"text": "per", "x0": 307, "x1": 318, "top": 377},
+                        {"text": "Benefit", "x0": 320, "x1": 350, "top": 377},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 399},
+                        {"text": "Limited", "x0": 62, "x1": 88, "top": 399},
+                        {"text": "Exam", "x0": 90, "x1": 112, "top": 399},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 399},
+                        {"text": "Other", "x0": 284, "x1": 305, "top": 399},
+                        {"text": "-", "x0": 306, "x1": 310, "top": 399},
+                        {"text": "See", "x0": 311, "x1": 324, "top": 399},
+                        {"text": "plan", "x0": 327, "x1": 345, "top": 399},
+                        {"text": "notes", "x0": 284, "x1": 305, "top": 408},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 421},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 421},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 421},
+                        {"text": "Once", "x0": 284, "x1": 305, "top": 421},
+                    ]
+                ],
+                "Diagnostic: Limited Exam",
+            ),
+            "Other - See plan notes",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Diagnostic", "x0": 20, "x1": 57, "top": 377},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 377},
+                        {"text": "90", "x0": 264, "x1": 274, "top": 377},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 421},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 421},
+                        {"text": "-", "x0": 82, "x1": 86, "top": 421},
+                        {"text": "FMX/Pano", "x0": 88, "x1": 130, "top": 421},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 421},
+                        {"text": "100", "x0": 264, "x1": 278, "top": 421},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 443},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 443},
+                        {"text": "-", "x0": 82, "x1": 86, "top": 443},
+                        {"text": "PA", "x0": 88, "x1": 100, "top": 443},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 443},
+                        {"text": "80", "x0": 264, "x1": 274, "top": 443},
+                    ]
+                ],
+                "Diagnostic: Xray - FMX/Pano",
+            ),
+            "100",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 421},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 421},
+                        {"text": "-", "x0": 82, "x1": 86, "top": 421},
+                        {"text": "FMX/Pano", "x0": 88, "x1": 130, "top": 421},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 421},
+                        {"text": "Once", "x0": 284, "x1": 305, "top": 421},
+                        {"text": "per", "x0": 307, "x1": 320, "top": 421},
+                        {"text": "60", "x0": 322, "x1": 332, "top": 421},
+                        {"text": "Month", "x0": 334, "x1": 360, "top": 421},
+                        {"text": "of", "x0": 284, "x1": 292, "top": 430},
+                        {"text": "Date", "x0": 294, "x1": 312, "top": 430},
+                        {"text": "of", "x0": 314, "x1": 322, "top": 430},
+                        {"text": "Service", "x0": 324, "x1": 355, "top": 430},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 443},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 443},
+                        {"text": "PA", "x0": 88, "x1": 100, "top": 443},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 443},
+                        {"text": "Four", "x0": 284, "x1": 305, "top": 443},
+                    ]
+                ],
+                "Diagnostic: Xray - FMX/Pano",
+            ),
+            "Once per 60 Month of Date of Service",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 421},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 421},
+                        {"text": "-", "x0": 82, "x1": 86, "top": 421},
+                        {"text": "FMX/Pano", "x0": 88, "x1": 130, "top": 421},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 421},
+                        {"text": "90", "x0": 264, "x1": 274, "top": 421},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 443},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 443},
+                        {"text": "-", "x0": 82, "x1": 86, "top": 443},
+                        {"text": "PA", "x0": 88, "x1": 100, "top": 443},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 443},
+                        {"text": "100", "x0": 264, "x1": 278, "top": 443},
+                    ]
+                ],
+                "Diagnostic: Xray - PA",
+            ),
+            "100",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 443},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 443},
+                        {"text": "-", "x0": 82, "x1": 86, "top": 443},
+                        {"text": "PA", "x0": 88, "x1": 100, "top": 443},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 443},
+                        {"text": "Four", "x0": 284, "x1": 302, "top": 443},
+                        {"text": "per", "x0": 304, "x1": 316, "top": 443},
+                        {"text": "Benefit", "x0": 318, "x1": 350, "top": 443},
+                        {"text": "Year", "x0": 284, "x1": 305, "top": 452},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 465},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 465},
+                        {"text": "BWX", "x0": 88, "x1": 110, "top": 465},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 465},
+                        {"text": "Twice", "x0": 284, "x1": 305, "top": 465},
+                    ]
+                ],
+                "Diagnostic: Xray - PA",
+            ),
+            "Four per Benefit Year",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 443},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 443},
+                        {"text": "-", "x0": 82, "x1": 86, "top": 443},
+                        {"text": "PA", "x0": 88, "x1": 100, "top": 443},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 443},
+                        {"text": "80", "x0": 264, "x1": 274, "top": 443},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 465},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 465},
+                        {"text": "-", "x0": 82, "x1": 86, "top": 465},
+                        {"text": "BWX", "x0": 88, "x1": 110, "top": 465},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 465},
+                        {"text": "100", "x0": 264, "x1": 278, "top": 465},
+                    ]
+                ],
+                "Diagnostic: Xray - BWX",
+            ),
+            "100",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                        {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 465},
+                        {"text": "Xray", "x0": 62, "x1": 80, "top": 465},
+                        {"text": "-", "x0": 82, "x1": 86, "top": 465},
+                        {"text": "BWX", "x0": 88, "x1": 110, "top": 465},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 465},
+                        {"text": "Twice", "x0": 284, "x1": 305, "top": 465},
+                        {"text": "per", "x0": 307, "x1": 318, "top": 465},
+                        {"text": "Benefit", "x0": 320, "x1": 350, "top": 465},
+                        {"text": "19", "x0": 492, "x1": 502, "top": 465},
+                        {"text": "Year", "x0": 284, "x1": 305, "top": 474},
+                        {"text": "Preventive", "x0": 20, "x1": 58, "top": 487},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 487},
+                        {"text": "Twice", "x0": 284, "x1": 305, "top": 487},
+                    ]
+                ],
+                "Diagnostic: Xray - BWX",
+            ),
+            "Twice per Benefit Year",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                        {"text": "Preventive", "x0": 20, "x1": 58, "top": 487},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 487},
+                        {"text": "Twice", "x0": 284, "x1": 305, "top": 487},
+                        {"text": "per", "x0": 307, "x1": 318, "top": 487},
+                        {"text": "Benefit", "x0": 320, "x1": 350, "top": 487},
+                        {"text": "Year", "x0": 284, "x1": 305, "top": 496},
+                        {"text": "Preventive:", "x0": 20, "x1": 60, "top": 509},
+                        {"text": "Fluoride", "x0": 62, "x1": 95, "top": 509},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 509},
+                        {"text": "Other", "x0": 284, "x1": 305, "top": 509},
+                    ]
+                ],
+                "Preventive",
+            ),
+            "Twice per Benefit Year",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Preventive", "x0": 20, "x1": 58, "top": 487},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 487},
+                        {"text": "100", "x0": 264, "x1": 278, "top": 487},
+                        {"text": "Preventive:", "x0": 20, "x1": 60, "top": 509},
+                        {"text": "Fluoride", "x0": 62, "x1": 95, "top": 509},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 509},
+                        {"text": "0", "x0": 273, "x1": 280, "top": 509},
+                    ]
+                ],
+                "Preventive",
+            ),
+            "100",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Preventive", "x0": 20, "x1": 58, "top": 487},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 487},
+                        {"text": "100", "x0": 264, "x1": 278, "top": 487},
+                        {"text": "Preventive:", "x0": 20, "x1": 60, "top": 509},
+                        {"text": "Fluoride", "x0": 62, "x1": 95, "top": 509},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 509},
+                        {"text": "0", "x0": 273, "x1": 280, "top": 509},
+                    ]
+                ],
+                "Preventive: Fluoride",
+            ),
+            "0",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                        {"text": "Preventive:", "x0": 20, "x1": 60, "top": 509},
+                        {"text": "Fluoride", "x0": 62, "x1": 95, "top": 509},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 509},
+                        {"text": "Other", "x0": 284, "x1": 305, "top": 509},
+                        {"text": "-", "x0": 306, "x1": 310, "top": 509},
+                        {"text": "See", "x0": 311, "x1": 324, "top": 509},
+                        {"text": "plan", "x0": 327, "x1": 345, "top": 509},
+                        {"text": "notes", "x0": 284, "x1": 305, "top": 518},
+                    ]
+                ],
+                "Preventive: Fluoride",
+            ),
+            "Other - See plan notes",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form("Other - See plan notes"),
+            "",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form("Other - See plan notes"),
+            "",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form("Twice per Benefit Year"),
+            "Twice per Benefit Year",
+        )
+        filled, updates = imagen_row_form.fill_missing_fields(
+            {"prophy_limitations": "Other - See plan notes"},
+            {"prophy_limitations": "Other - See plan notes"},
+        )
+        self.assertEqual(filled["prophy_limitations"], "")
+        self.assertNotIn("prophy_limitations", updates)
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                        {"text": "Restorative", "x0": 20, "x1": 61, "top": 553},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 553},
+                        {"text": "85", "x0": 268, "x1": 278, "top": 553},
+                        {"text": "Restorative:", "x0": 20, "x1": 63, "top": 597},
+                        {"text": "Crowns", "x0": 66, "x1": 95, "top": 597},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 597},
+                        {"text": "70", "x0": 268, "x1": 278, "top": 597},
+                    ]
+                ],
+                "Restorative",
+            ),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                        {"text": "Prosth,", "x0": 20, "x1": 45, "top": 39},
+                        {"text": "Removable:", "x0": 48, "x1": 90, "top": 39},
+                        {"text": "Dentures/Partials", "x0": 92, "x1": 160, "top": 39},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 39},
+                        {"text": "70", "x0": 268, "x1": 278, "top": 39},
+                        {"text": "Prosth,", "x0": 20, "x1": 45, "top": 61},
+                        {"text": "Fixed:", "x0": 48, "x1": 70, "top": 61},
+                        {"text": "Bridge", "x0": 72, "x1": 100, "top": 61},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 61},
+                        {"text": "50", "x0": 268, "x1": 278, "top": 61},
+                    ]
+                ],
+                "Prosth, Removable: Dentures/Partials",
+            ),
+            "70",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                        {"text": "Endodontics", "x0": 20, "x1": 64, "top": 641},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 641},
+                        {"text": "85", "x0": 268, "x1": 278, "top": 641},
+                        {"text": "Periodontics", "x0": 20, "x1": 64, "top": 659},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 659},
+                        {"text": "70", "x0": 268, "x1": 278, "top": 659},
+                    ]
+                ],
+                "Endodontics",
+            ),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                        {"text": "Periodontics", "x0": 20, "x1": 64, "top": 659},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 659},
+                        {"text": "70", "x0": 268, "x1": 278, "top": 659},
+                        {"text": "Periodontics:", "x0": 20, "x1": 66, "top": 681},
+                        {"text": "Debridement", "x0": 68, "x1": 120, "top": 681},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 681},
+                        {"text": "85", "x0": 268, "x1": 278, "top": 681},
+                    ]
+                ],
+                "Periodontics",
+            ),
+            "70",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                        {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                        {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                        {"text": "Oral", "x0": 20, "x1": 35, "top": 171},
+                        {"text": "Surgery:", "x0": 37, "x1": 68, "top": 171},
+                        {"text": "Simple", "x0": 70, "x1": 100, "top": 171},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 171},
+                        {"text": "85", "x0": 268, "x1": 278, "top": 171},
+                        {"text": "Oral", "x0": 20, "x1": 35, "top": 189},
+                        {"text": "Surgery:", "x0": 37, "x1": 68, "top": 189},
+                        {"text": "Surgical", "x0": 70, "x1": 105, "top": 189},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 189},
+                        {"text": "80", "x0": 268, "x1": 278, "top": 189},
+                    ]
+                ],
+                "Oral Surgery: Simple",
+            ),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._waiting_period_entries(
+                [
+                    [
+                        {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                        {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                        {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                        {"text": "Waiting", "x0": 536, "x1": 565, "top": 10},
+                        {"text": "Period", "x0": 567, "x1": 592, "top": 10},
+                        {"text": "Diagnostic", "x0": 20, "x1": 57, "top": 40},
+                        {"text": "YES", "x0": 176, "x1": 192, "top": 40},
+                        {"text": "0", "x0": 587, "x1": 594, "top": 40},
+                        {"text": "Restorative", "x0": 20, "x1": 61, "top": 60},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 60},
+                        {"text": "6", "x0": 587, "x1": 594, "top": 60},
+                        {"text": "Restorative:", "x0": 20, "x1": 63, "top": 80},
+                        {"text": "Crowns", "x0": 66, "x1": 95, "top": 80},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 80},
+                        {"text": "12", "x0": 582, "x1": 594, "top": 80},
+                        {"text": "*", "x0": 20, "x1": 26, "top": 100},
+                        {"text": "D7953", "x0": 30, "x1": 55, "top": 100},
+                        {"text": "NO", "x0": 176, "x1": 188, "top": 100},
+                        {"text": "24", "x0": 582, "x1": 594, "top": 100},
+                    ]
+                ]
+            ),
+            "Restorative - 6 (Months), Restorative: Crowns - 12 (Months)",
+        )
+        self.assertEqual(found["provider_network_status"], "In Network")
+        self.assertEqual(found["coordination_of_benefits"], "Primary")
+        self.assertEqual(found["effective_date_of_plan"], "01/01/2026")
+        self.assertEqual(found["annual_max_remaining"], "$1200")
+        self.assertEqual(found["individual_deductible_met"], "$50")
+        self.assertEqual(found["family_deductible_met"], "$100")
+        self.assertNotIn("preventative_subject_to_annual_max", found)
+        self.assertEqual(found["missing_tooth_clause"], "Y")
+        self.assertEqual(found["fmx_pano_shared_freq"], "Yes")
+        self.assertNotIn("perm_molars_only", found)
+        self.assertNotIn("downgrades_posterior_composites", found)
+        self.assertEqual(found["crowns_downgrade"], "To metal")
+        self.assertNotIn("paid_at_prep_or_seat", found)
+        self.assertNotIn("frequency_d4910_d1110", found)
+        self.assertNotIn("quads_allowed_one_day", found)
+        self.assertEqual(found["ortho_ltm_remaining"], "$500")
+        for key in imagen_row_form.HISTORY_MANUAL_FIELD_KEYS:
+            self.assertNotIn(key, found)
+
+        filled, updates = imagen_row_form.fill_missing_fields(
+            {"group_name": "Keep Group", "exam": ""},
+            dict(found, exam="01/2024", prophy="02/2024"),
+        )
+        self.assertEqual(filled["group_name"], "Keep Group")
+        self.assertNotIn("group_name", updates)
+        self.assertEqual(filled["exam"], "01/2024")
+        self.assertEqual(updates["exam"], "01/2024")
+        self.assertEqual(filled["prophy"], "02/2024")
+        self.assertEqual(updates["prophy"], "02/2024")
+        self.assertEqual(filled["ortho_ltm_remaining"], "$500")
+        self.assertEqual(updates["ortho_ltm_remaining"], "$500")
+
+    def test_pas_plan_note_creates_a_text_field(self):
+        see_notes = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 40},
+                {"text": "Xray", "x0": 62, "x1": 80, "top": 40},
+                {"text": "-", "x0": 82, "x1": 86, "top": 40},
+                {"text": "PA", "x0": 88, "x1": 100, "top": 40},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 40},
+                {"text": "100", "x0": 264, "x1": 278, "top": 40},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 40},
+                {"text": "-", "x0": 307, "x1": 312, "top": 40},
+                {"text": "See", "x0": 314, "x1": 328, "top": 40},
+                {"text": "plan", "x0": 330, "x1": 348, "top": 40},
+                {"text": "notes", "x0": 350, "x1": 370, "top": 40},
+            ]
+        ]
+        fields = imagen_row_form.plan_note_form_fields(see_notes)
+        self.assertEqual(
+            [item["field"] for item in fields],
+            [
+                "pas_d0220_limitations",
+                "bone_graft_d7953_limitations",
+                "bone_graft_d7953",
+            ],
+        )
+        self.assertEqual(fields[0]["label"], "D0220: PAs Limitations")
+        see_notes[0][10] = {"text": "0", "x0": 272, "x1": 280, "top": 40}
+        self.assertEqual(
+            [item["field"] for item in imagen_row_form.plan_note_form_fields(see_notes)],
+            ["bone_graft_d7953_limitations", "bone_graft_d7953"],
+        )
+
+    def test_plan_note_fields_follow_the_uploaded_pdf(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 10},
+                {"text": "Diagnostic:", "x0": 20, "x1": 60, "top": 40},
+                {"text": "Limited", "x0": 62, "x1": 90, "top": 40},
+                {"text": "Exam", "x0": 92, "x1": 115, "top": 40},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 40},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 40},
+                {"text": "-", "x0": 307, "x1": 312, "top": 40},
+                {"text": "See", "x0": 314, "x1": 328, "top": 40},
+                {"text": "plan", "x0": 330, "x1": 348, "top": 40},
+                {"text": "notes", "x0": 284, "x1": 305, "top": 49},
+                {"text": "Custom", "x0": 20, "x1": 50, "top": 70},
+                {"text": "Benefit", "x0": 52, "x1": 85, "top": 70},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 70},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 70},
+                {"text": "-", "x0": 307, "x1": 312, "top": 70},
+                {"text": "See", "x0": 314, "x1": 328, "top": 70},
+                {"text": "plan", "x0": 330, "x1": 348, "top": 70},
+                {"text": "notes", "x0": 284, "x1": 305, "top": 79},
+                {"text": "Diagnostic", "x0": 20, "x1": 57, "top": 100},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 100},
+                {"text": "Twice", "x0": 284, "x1": 305, "top": 100},
+                {"text": "per", "x0": 307, "x1": 318, "top": 100},
+                {"text": "Benefit", "x0": 320, "x1": 350, "top": 100},
+            ]
+        ]
+        fields = imagen_row_form.plan_note_form_fields(pages)
+        self.assertEqual(
+            [item["category"] for item in fields],
+            [
+                "Diagnostic: Limited Exam",
+                "D7953 Bone Graft",
+                "D7953 Bone Graft Percentage",
+            ],
+        )
+        self.assertEqual(fields[0]["field"], "limited_exams_limitations")
+        form = {
+            "plan_note_manifest": (
+                '[{"field":"limited_exams_limitations","category":"Diagnostic: Limited Exam"}]'
+            ),
+            "limited_exams_limitations": "exam shares with D0150",
+        }
+        values = imagen_row_form.apply_plan_notes_from_form({}, form)
+        self.assertEqual(
+            values["limited_exams_limitations"], "exam shares with D0150"
+        )
+        self.assertEqual(values["_extra_plan_notes"], [])
+
+    def test_sealants_percentage_uses_preventive_sealant_coverage(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                {"text": "Preventive", "x0": 20, "x1": 58, "top": 487},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 487},
+                {"text": "100", "x0": 264, "x1": 278, "top": 487},
+                {"text": "Preventive:", "x0": 20, "x1": 60, "top": 509},
+                {"text": "Sealant", "x0": 62, "x1": 95, "top": 509},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 509},
+                {"text": "0", "x0": 273, "x1": 280, "top": 509},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Preventive: Sealant"
+            ),
+            "0",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Preventive"),
+            "100",
+        )
+        frequency_pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                {"text": "Preventive:", "x0": 20, "x1": 60, "top": 509},
+                {"text": "Sealant", "x0": 62, "x1": 95, "top": 509},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 509},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 509},
+                {"text": "per", "x0": 307, "x1": 320, "top": 509},
+                {"text": "Lifetime", "x0": 322, "x1": 360, "top": 509},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    frequency_pages, "Preventive: Sealant"
+                )
+            ),
+            "Once per Lifetime",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form("Other - See plan notes"),
+            "",
+        )
+
+    def test_posterior_composite_limitations_use_restorative_frequency(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                {"text": "Restorative", "x0": 20, "x1": 61, "top": 553},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 553},
+                {"text": "85", "x0": 268, "x1": 278, "top": 553},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 553},
+                {"text": "per", "x0": 307, "x1": 320, "top": 553},
+                {"text": "Two", "x0": 322, "x1": 340, "top": 553},
+                {"text": "Benefit", "x0": 342, "x1": 370, "top": 553},
+                {"text": "Years", "x0": 284, "x1": 310, "top": 562},
+                {"text": "Restorative:", "x0": 20, "x1": 63, "top": 597},
+                {"text": "Crowns", "x0": 66, "x1": 95, "top": 597},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 597},
+                {"text": "70", "x0": 268, "x1": 278, "top": 597},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 597},
+                {"text": "-", "x0": 306, "x1": 310, "top": 597},
+                {"text": "See", "x0": 311, "x1": 324, "top": 597},
+                {"text": "plan", "x0": 327, "x1": 345, "top": 597},
+                {"text": "notes", "x0": 284, "x1": 305, "top": 606},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Restorative"
+                )
+            ),
+            "Once per Two Benefit Years",
+        )
+        see_notes = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Restorative", "x0": 20, "x1": 61, "top": 40},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 40},
+                {"text": "85", "x0": 268, "x1": 278, "top": 40},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 40},
+                {"text": "-", "x0": 307, "x1": 312, "top": 40},
+                {"text": "See", "x0": 314, "x1": 328, "top": 40},
+                {"text": "plan", "x0": 330, "x1": 348, "top": 40},
+                {"text": "notes", "x0": 350, "x1": 370, "top": 40},
+                {"text": "Restorative:", "x0": 20, "x1": 63, "top": 60},
+                {"text": "Crowns", "x0": 66, "x1": 95, "top": 60},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 60},
+                {"text": "70", "x0": 268, "x1": 278, "top": 60},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 60},
+                {"text": "per", "x0": 307, "x1": 320, "top": 60},
+                {"text": "Year", "x0": 322, "x1": 345, "top": 60},
+            ]
+        ]
+        fields = imagen_row_form.plan_note_form_fields(see_notes)
+        self.assertEqual(
+            [item["field"] for item in fields],
+            [
+                "posterior_composite_d2391_limitations",
+                "bone_graft_d7953_limitations",
+                "bone_graft_d7953",
+            ],
+        )
+        self.assertEqual(fields[0]["label"], "D2391 Posterior Composite Limitations")
+        see_notes[0][7] = {"text": "0", "x0": 272, "x1": 280, "top": 40}
+        self.assertEqual(
+            [item["field"] for item in imagen_row_form.plan_note_form_fields(see_notes)],
+            ["bone_graft_d7953_limitations", "bone_graft_d7953"],
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Restorative"),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Restorative: Crowns"
+            ),
+            "70",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Restorative: Crowns"
+                )
+            ),
+            "",
+        )
+        crown_frequency = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                {"text": "Restorative:", "x0": 20, "x1": 63, "top": 597},
+                {"text": "Crowns", "x0": 66, "x1": 95, "top": 597},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 597},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 597},
+                {"text": "per", "x0": 307, "x1": 320, "top": 597},
+                {"text": "5", "x0": 322, "x1": 330, "top": 597},
+                {"text": "Years", "x0": 332, "x1": 355, "top": 597},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    crown_frequency, "Restorative: Crowns"
+                )
+            ),
+            "Once per 5 Years",
+        )
+
+    def test_buildup_limitations_use_restorative_buildups_frequency(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 353},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                {"text": "Restorative", "x0": 20, "x1": 61, "top": 553},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 553},
+                {"text": "85", "x0": 268, "x1": 278, "top": 553},
+                {"text": "Restorative:", "x0": 20, "x1": 63, "top": 620},
+                {"text": "Buildups", "x0": 66, "x1": 100, "top": 620},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 620},
+                {"text": "70", "x0": 268, "x1": 278, "top": 620},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 620},
+                {"text": "per", "x0": 307, "x1": 320, "top": 620},
+                {"text": "Tooth", "x0": 322, "x1": 345, "top": 620},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Restorative: Buildups"
+                )
+            ),
+            "Once per Tooth",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Restorative: Buildups"
+            ),
+            "70",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Restorative"),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form("Other - See plan notes"),
+            "",
+        )
+
+    def test_endo_d3310_percentage_uses_endodontics_coverage(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 10},
+                {"text": "Endodontics", "x0": 20, "x1": 64, "top": 641},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 641},
+                {"text": "85", "x0": 268, "x1": 278, "top": 641},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 641},
+                {"text": "per", "x0": 307, "x1": 320, "top": 641},
+                {"text": "Lifetime", "x0": 322, "x1": 360, "top": 641},
+                {"text": "Periodontics", "x0": 20, "x1": 64, "top": 659},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 659},
+                {"text": "70", "x0": 268, "x1": 278, "top": 659},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Endodontics"),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Periodontics"),
+            "70",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Endodontics"
+                )
+            ),
+            "Once per Lifetime",
+        )
+        see_notes = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Endodontics", "x0": 20, "x1": 64, "top": 40},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 40},
+                {"text": "85", "x0": 268, "x1": 278, "top": 40},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 40},
+                {"text": "-", "x0": 307, "x1": 312, "top": 40},
+                {"text": "See", "x0": 314, "x1": 328, "top": 40},
+                {"text": "plan", "x0": 330, "x1": 348, "top": 40},
+                {"text": "notes", "x0": 350, "x1": 370, "top": 40},
+            ]
+        ]
+        fields = imagen_row_form.plan_note_form_fields(see_notes)
+        self.assertEqual(
+            [item["field"] for item in fields],
+            [
+                "endo_d3310_limitations",
+                "bone_graft_d7953_limitations",
+                "bone_graft_d7953",
+            ],
+        )
+        self.assertEqual(fields[0]["label"], "Endo D3310 Limitations")
+        see_notes[0][7] = {"text": "0", "x0": 272, "x1": 280, "top": 40}
+        self.assertEqual(
+            [item["field"] for item in imagen_row_form.plan_note_form_fields(see_notes)],
+            ["bone_graft_d7953_limitations", "bone_graft_d7953"],
+        )
+
+    def test_perio_maintenance_limitations_use_category_frequency(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 10},
+                {"text": "Periodontics", "x0": 20, "x1": 64, "top": 659},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 659},
+                {"text": "70", "x0": 268, "x1": 278, "top": 659},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 659},
+                {"text": "per", "x0": 307, "x1": 320, "top": 659},
+                {"text": "Year", "x0": 322, "x1": 345, "top": 659},
+                {"text": "Periodontics:", "x0": 20, "x1": 66, "top": 680},
+                {"text": "Perio", "x0": 68, "x1": 90, "top": 680},
+                {"text": "Maintenance", "x0": 92, "x1": 140, "top": 680},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 680},
+                {"text": "100", "x0": 264, "x1": 278, "top": 680},
+                {"text": "Twice", "x0": 284, "x1": 305, "top": 680},
+                {"text": "per", "x0": 307, "x1": 320, "top": 680},
+                {"text": "Year", "x0": 322, "x1": 345, "top": 680},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Periodontics: Perio Maintenance"
+                )
+            ),
+            "Twice per Year",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Periodontics"
+                )
+            ),
+            "Once per Year",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Periodontics: Perio Maintenance"
+            ),
+            "100",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Periodontics"),
+            "70",
+        )
+
+    def test_arestin_limitations_use_periodontics_arestin_frequency(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 10},
+                {"text": "Periodontics", "x0": 20, "x1": 64, "top": 659},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 659},
+                {"text": "70", "x0": 268, "x1": 278, "top": 659},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 659},
+                {"text": "per", "x0": 307, "x1": 320, "top": 659},
+                {"text": "Year", "x0": 322, "x1": 345, "top": 659},
+                {"text": "Periodontics:", "x0": 20, "x1": 66, "top": 700},
+                {"text": "Arestin", "x0": 68, "x1": 100, "top": 700},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 700},
+                {"text": "85", "x0": 268, "x1": 278, "top": 700},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 700},
+                {"text": "per", "x0": 307, "x1": 320, "top": 700},
+                {"text": "Site", "x0": 322, "x1": 340, "top": 700},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Periodontics: Arestin"
+                )
+            ),
+            "Once per Site",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Periodontics"
+                )
+            ),
+            "Once per Year",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Periodontics: Arestin"
+            ),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Periodontics"),
+            "70",
+        )
+
+    def test_fmd_percentage_uses_periodontics_debridement_coverage(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 10},
+                {"text": "Periodontics", "x0": 20, "x1": 64, "top": 659},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 659},
+                {"text": "70", "x0": 268, "x1": 278, "top": 659},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 659},
+                {"text": "per", "x0": 307, "x1": 320, "top": 659},
+                {"text": "Year", "x0": 322, "x1": 345, "top": 659},
+                {"text": "Periodontics:", "x0": 20, "x1": 66, "top": 720},
+                {"text": "Debridement", "x0": 68, "x1": 120, "top": 720},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 720},
+                {"text": "85", "x0": 268, "x1": 278, "top": 720},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 720},
+                {"text": "per", "x0": 307, "x1": 320, "top": 720},
+                {"text": "Lifetime", "x0": 322, "x1": 360, "top": 720},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Periodontics: Debridement"
+            ),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Periodontics"),
+            "70",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Periodontics: Debridement"
+                )
+            ),
+            "Once per Lifetime",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Periodontics"
+                )
+            ),
+            "Once per Year",
+        )
+
+    def test_denture_limitations_use_removable_prosth_frequency(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 10},
+                {"text": "Prosth,", "x0": 20, "x1": 45, "top": 39},
+                {"text": "Removable:", "x0": 48, "x1": 90, "top": 39},
+                {"text": "Dentures/Partials", "x0": 92, "x1": 160, "top": 39},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 39},
+                {"text": "70", "x0": 268, "x1": 278, "top": 39},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 39},
+                {"text": "per", "x0": 307, "x1": 320, "top": 39},
+                {"text": "Five", "x0": 322, "x1": 340, "top": 39},
+                {"text": "Benefit", "x0": 342, "x1": 370, "top": 39},
+                {"text": "Years", "x0": 284, "x1": 310, "top": 48},
+                {"text": "Prosth,", "x0": 20, "x1": 45, "top": 61},
+                {"text": "Fixed:", "x0": 48, "x1": 70, "top": 61},
+                {"text": "Bridge", "x0": 72, "x1": 100, "top": 61},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 61},
+                {"text": "50", "x0": 268, "x1": 278, "top": 61},
+                {"text": "Twice", "x0": 284, "x1": 305, "top": 61},
+                {"text": "per", "x0": 307, "x1": 320, "top": 61},
+                {"text": "Year", "x0": 322, "x1": 345, "top": 61},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Prosth, Removable: Dentures/Partials"
+                )
+            ),
+            "Once per Five Benefit Years",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Prosth, Fixed: Bridge"
+                )
+            ),
+            "Twice per Year",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Prosth, Removable: Dentures/Partials"
+            ),
+            "70",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Prosth, Fixed: Bridge"
+            ),
+            "50",
+        )
+
+    def test_implant_percentage_uses_implant_coverage(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 10},
+                {"text": "Implant", "x0": 20, "x1": 50, "top": 80},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 80},
+                {"text": "70", "x0": 268, "x1": 278, "top": 80},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 80},
+                {"text": "per", "x0": 307, "x1": 320, "top": 80},
+                {"text": "Seven", "x0": 322, "x1": 348, "top": 80},
+                {"text": "Benefit", "x0": 350, "x1": 370, "top": 80},
+                {"text": "Years", "x0": 284, "x1": 310, "top": 89},
+                {"text": "Implant:", "x0": 20, "x1": 52, "top": 100},
+                {"text": "Crown", "x0": 54, "x1": 80, "top": 100},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 100},
+                {"text": "50", "x0": 268, "x1": 278, "top": 100},
+                {"text": "Twice", "x0": 284, "x1": 305, "top": 100},
+                {"text": "per", "x0": 307, "x1": 320, "top": 100},
+                {"text": "Year", "x0": 322, "x1": 345, "top": 100},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Implant"),
+            "70",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Implant: Crown"),
+            "50",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(pages, "Implant")
+            ),
+            "Once per Seven Benefit Years",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Implant: Crown"
+                )
+            ),
+            "Twice per Year",
+        )
+
+    def test_abutment_limitations_use_implant_abutment_frequency(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 10},
+                {"text": "Implant", "x0": 20, "x1": 50, "top": 80},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 80},
+                {"text": "60", "x0": 268, "x1": 278, "top": 80},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 80},
+                {"text": "per", "x0": 307, "x1": 320, "top": 80},
+                {"text": "Seven", "x0": 322, "x1": 348, "top": 80},
+                {"text": "Years", "x0": 350, "x1": 370, "top": 80},
+                {"text": "Implant:", "x0": 20, "x1": 52, "top": 100},
+                {"text": "Abutment", "x0": 54, "x1": 95, "top": 100},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 100},
+                {"text": "70", "x0": 268, "x1": 278, "top": 100},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 100},
+                {"text": "per", "x0": 307, "x1": 320, "top": 100},
+                {"text": "Five", "x0": 322, "x1": 340, "top": 100},
+                {"text": "Years", "x0": 342, "x1": 365, "top": 100},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Implant: Abutment"
+                )
+            ),
+            "Once per Five Years",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(pages, "Implant")
+            ),
+            "Once per Seven Years",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Implant: Abutment"
+            ),
+            "70",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Implant"),
+            "60",
+        )
+
+    def test_simple_extraction_limitations_use_oral_surgery_simple_frequency(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 10},
+                {"text": "Oral", "x0": 20, "x1": 38, "top": 120},
+                {"text": "Surgery:", "x0": 40, "x1": 72, "top": 120},
+                {"text": "Simple", "x0": 74, "x1": 100, "top": 120},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 120},
+                {"text": "85", "x0": 268, "x1": 278, "top": 120},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 120},
+                {"text": "per", "x0": 307, "x1": 320, "top": 120},
+                {"text": "Lifetime", "x0": 322, "x1": 360, "top": 120},
+                {"text": "Oral", "x0": 20, "x1": 38, "top": 140},
+                {"text": "Surgery:", "x0": 40, "x1": 72, "top": 140},
+                {"text": "Surgical", "x0": 74, "x1": 110, "top": 140},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 140},
+                {"text": "70", "x0": 268, "x1": 278, "top": 140},
+                {"text": "Twice", "x0": 284, "x1": 305, "top": 140},
+                {"text": "per", "x0": 307, "x1": 320, "top": 140},
+                {"text": "Year", "x0": 322, "x1": 345, "top": 140},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Oral Surgery: Simple"
+                )
+            ),
+            "Once per Lifetime",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Oral Surgery: Surgical"
+                )
+            ),
+            "Twice per Year",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Oral Surgery: Simple"
+            ),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Oral Surgery: Surgical"
+            ),
+            "70",
+        )
+
+    def test_code_table_header_does_not_join_the_frequency_above_it(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 10},
+                {"text": "Oral", "x0": 20, "x1": 38, "top": 189},
+                {"text": "Surgery:", "x0": 40, "x1": 72, "top": 189},
+                {"text": "Surgical", "x0": 74, "x1": 110, "top": 189},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 189},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 189},
+                {"text": "per", "x0": 307, "x1": 320, "top": 189},
+                {"text": "Lifetime", "x0": 322, "x1": 360, "top": 189},
+                {"text": "Code", "x0": 28, "x1": 44, "top": 208},
+                {"text": "Ded.", "x0": 176, "x1": 190, "top": 208},
+                {"text": "Waived", "x0": 192, "x1": 215, "top": 208},
+                {"text": "Frequency", "x0": 284, "x1": 316, "top": 208},
+                {"text": "Limitation", "x0": 318, "x1": 349, "top": 208},
+                {"text": "Age", "x0": 369, "x1": 381, "top": 208},
+                {"text": "Oral", "x0": 20, "x1": 38, "top": 238},
+                {"text": "Surgery:", "x0": 40, "x1": 72, "top": 238},
+                {"text": "Impacted", "x0": 74, "x1": 110, "top": 238},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 238},
+                {"text": "NO", "x0": 284, "x1": 296, "top": 238},
+                {"text": "LIMITATION", "x0": 298, "x1": 345, "top": 238},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                pages, "Oral Surgery: Surgical"
+            ),
+            "Once per Lifetime",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                pages, "Oral Surgery: Impacted"
+            ),
+            "NO LIMITATION",
+        )
+
+    def test_bone_graft_frequency_includes_the_wrapped_line(self):
+        pages = [
+            [
+                {"text": "Code", "x0": 28, "x1": 44, "top": 208},
+                {"text": "Ded.", "x0": 176, "x1": 190, "top": 208},
+                {"text": "Waived", "x0": 192, "x1": 215, "top": 208},
+                {"text": "%Coverage", "x0": 244, "x1": 280, "top": 208},
+                {"text": "Frequency", "x0": 284, "x1": 316, "top": 208},
+                {"text": "Limitation", "x0": 318, "x1": 349, "top": 208},
+                {"text": "Age", "x0": 369, "x1": 381, "top": 208},
+                {"text": "*", "x0": 28, "x1": 32, "top": 220},
+                {"text": "D7953", "x0": 32, "x1": 53, "top": 220},
+                {"text": "-", "x0": 53, "x1": 57, "top": 220},
+                {"text": "Bone", "x0": 57, "x1": 74, "top": 220},
+                {"text": "Replacment", "x0": 74, "x1": 110, "top": 220},
+                {"text": "Graft", "x0": 111, "x1": 127, "top": 220},
+                {"text": "For", "x0": 127, "x1": 138, "top": 220},
+                {"text": "Ridge", "x0": 139, "x1": 160, "top": 220},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 220},
+                {"text": "70", "x0": 272, "x1": 282, "top": 220},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 220},
+                {"text": "per", "x0": 301, "x1": 312, "top": 220},
+                {"text": "84", "x0": 312, "x1": 321, "top": 220},
+                {"text": "Month", "x0": 321, "x1": 341, "top": 220},
+                {"text": "of", "x0": 341, "x1": 350, "top": 220},
+                {"text": "Preserv", "x0": 28, "x1": 52, "top": 227},
+                {"text": "-", "x0": 52, "x1": 56, "top": 227},
+                {"text": "Per", "x0": 56, "x1": 68, "top": 227},
+                {"text": "Site", "x0": 68, "x1": 84, "top": 227},
+                {"text": "Date", "x0": 284, "x1": 299, "top": 227},
+                {"text": "of", "x0": 299, "x1": 306, "top": 227},
+                {"text": "Service", "x0": 306, "x1": 335, "top": 227},
+                {"text": "Oral", "x0": 20, "x1": 38, "top": 238},
+                {"text": "Surgery:", "x0": 40, "x1": 72, "top": 238},
+                {"text": "Impacted", "x0": 74, "x1": 110, "top": 238},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 238},
+                {"text": "NO", "x0": 284, "x1": 296, "top": 238},
+                {"text": "LIMITATION", "x0": 298, "x1": 345, "top": 238},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._procedure_code_frequency(pages, "D7953"),
+            "Once per 84 Month of Date of Service",
+        )
+        self.assertEqual(
+            imagen_row_form._procedure_code_coverage(pages, "D7953"),
+            "70",
+        )
+        blank = [
+            [
+                {"text": "Code", "x0": 28, "x1": 44, "top": 208},
+                {"text": "Ded.", "x0": 176, "x1": 190, "top": 208},
+                {"text": "Waived", "x0": 192, "x1": 215, "top": 208},
+                {"text": "%Coverage", "x0": 244, "x1": 280, "top": 208},
+                {"text": "Frequency", "x0": 284, "x1": 316, "top": 208},
+                {"text": "Age", "x0": 369, "x1": 381, "top": 208},
+                {"text": "*", "x0": 28, "x1": 32, "top": 220},
+                {"text": "D7953", "x0": 32, "x1": 53, "top": 220},
+                {"text": "Bone", "x0": 57, "x1": 74, "top": 220},
+                {"text": "Graft", "x0": 111, "x1": 127, "top": 220},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 220},
+            ]
+        ]
+        self.assertEqual(imagen_row_form._procedure_code_frequency(blank, "D7953"), "")
+        self.assertEqual(imagen_row_form._procedure_code_coverage(blank, "D7953"), "")
+        notes = imagen_row_form.plan_note_form_fields(blank)
+        note_fields = [note["field"] for note in notes]
+        self.assertIn("bone_graft_d7953_limitations", note_fields)
+        self.assertIn("bone_graft_d7953", note_fields)
+        filled_notes = imagen_row_form.plan_note_form_fields(pages)
+        self.assertFalse(
+            any(note["field"] == "bone_graft_d7953_limitations" for note in filled_notes)
+        )
+        self.assertFalse(
+            any(note["field"] == "bone_graft_d7953" for note in filled_notes)
+        )
+
+    def test_bone_graft_limitations_come_from_d7953_note(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 20, "top": top}
+
+        notes = [
+            word("Benefit", 20, 10),
+            word("Plan", 55, 10),
+            word("Notes", 80, 10),
+            word("D7953:", 22, 40),
+            word("Once", 70, 40),
+            word("per", 100, 40),
+            word("84", 120, 40),
+            word("months", 140, 40),
+            word("Missing", 22, 58),
+            word("Tooth", 70, 58),
+            word("Clause:", 100, 58),
+            word("No", 150, 58),
+        ]
+        self.assertEqual(
+            imagen_row_form._bone_graft_note([notes]),
+            "Once per 84 months",
+        )
+        described = [
+            word("Benefit", 20, 10),
+            word("Plan", 55, 10),
+            word("Notes", 80, 10),
+            word("D7953", 22, 40),
+            word("Bone", 60, 40),
+            word("Graft:", 90, 40),
+            word("1x", 130, 40),
+            word("per", 150, 40),
+            word("site", 170, 40),
+        ]
+        self.assertEqual(
+            imagen_row_form._bone_graft_note([described]),
+            "1x per site",
+        )
+        code_row = [
+            word("Code", 28, 10),
+            word("Ded.", 176, 10),
+            word("Waived", 192, 10),
+            word("%Coverage", 244, 10),
+            word("Frequency", 284, 10),
+            word("Age", 369, 10),
+            word("D7953", 32, 40),
+            word("NO", 176, 40),
+            word("70", 272, 40),
+            word("Other", 284, 40),
+            word("-", 306, 40),
+            word("See", 311, 40),
+            word("plan", 327, 40),
+            word("notes", 284, 49),
+        ]
+        pages = [code_row, notes]
+        self.assertEqual(imagen_row_form._bone_graft_note(pages), "Once per 84 months")
+        self.assertEqual(imagen_row_form._procedure_code_coverage(pages, "D7953"), "70")
+        fields = imagen_row_form.plan_note_form_fields(pages)
+        self.assertFalse(
+            any(item["field"] == "bone_graft_d7953_limitations" for item in fields)
+        )
+        self.assertTrue(
+            any(
+                item["field"] == "bone_graft_d7953_limitations"
+                for item in imagen_row_form.plan_note_form_fields([code_row])
+            )
+        )
+
+    def test_bone_graft_note_spans_one_row_and_columns_stay_split(self):
+        note_pdf = imagen_row_form.build_output_pdf_bytes(
+            {
+                "bone_graft_d7953": "63",
+                "bone_graft_d7953_limitations": "Once per site from note",
+                "bone_graft_d7953_source": "note",
+            }
+        )
+        column_pdf = imagen_row_form.build_output_pdf_bytes(
+            {
+                "bone_graft_d7953": "63",
+                "bone_graft_d7953_limitations": "Once per 84 Month",
+                "bone_graft_d7953_source": "columns",
+            }
+        )
+        note_text, _note_words, _note_pages = imagen_row_form._read_pdf_text_and_words(
+            note_pdf
+        )
+        column_text, _column_words, _column_pages = (
+            imagen_row_form._read_pdf_text_and_words(column_pdf)
+        )
+        note_slice = note_text[
+            note_text.index("D7953 Bone Graft") : note_text.index("D9110 Palliative")
+        ]
+        column_slice = column_text[
+            column_text.index("D7953 Bone Graft") : column_text.index("D9110 Palliative")
+        ]
+        self.assertIn("Once per site from note", note_slice)
+        self.assertNotIn("63%", note_slice)
+        self.assertIn("63%", column_slice)
+        self.assertIn("Once per 84 Month", column_slice)
+
+    def test_palliative_percentage_uses_exact_adjunct(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Adjunct", "x0": 20, "x1": 52, "top": 40},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 40},
+                {"text": "0", "x0": 272, "x1": 280, "top": 40},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 40},
+                {"text": "-", "x0": 307, "x1": 312, "top": 40},
+                {"text": "See", "x0": 314, "x1": 328, "top": 40},
+                {"text": "plan", "x0": 330, "x1": 348, "top": 40},
+                {"text": "notes", "x0": 350, "x1": 370, "top": 40},
+                {"text": "Adjunct:", "x0": 20, "x1": 50, "top": 60},
+                {"text": "Sedation", "x0": 52, "x1": 90, "top": 60},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 60},
+                {"text": "85", "x0": 268, "x1": 278, "top": 60},
+                {"text": "Twice", "x0": 284, "x1": 305, "top": 60},
+                {"text": "per", "x0": 307, "x1": 318, "top": 60},
+                {"text": "Year", "x0": 320, "x1": 340, "top": 60},
+                {"text": "Adjunct:", "x0": 20, "x1": 50, "top": 80},
+                {"text": "Conscious", "x0": 52, "x1": 90, "top": 80},
+                {"text": "Sedation", "x0": 92, "x1": 130, "top": 80},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 80},
+                {"text": "70", "x0": 268, "x1": 278, "top": 80},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 80},
+                {"text": "per", "x0": 307, "x1": 318, "top": 80},
+                {"text": "Visit", "x0": 320, "x1": 345, "top": 80},
+                {"text": "Adjunct:", "x0": 20, "x1": 50, "top": 100},
+                {"text": "Nightguards", "x0": 52, "x1": 100, "top": 100},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 100},
+                {"text": "60", "x0": 268, "x1": 278, "top": 100},
+                {"text": "Once", "x0": 284, "x1": 305, "top": 100},
+                {"text": "per", "x0": 307, "x1": 318, "top": 100},
+                {"text": "Five", "x0": 320, "x1": 340, "top": 100},
+                {"text": "Years", "x0": 342, "x1": 365, "top": 100},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Adjunct"),
+            "0",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Adjunct: Sedation"),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Adjunct: Conscious Sedation"
+            ),
+            "70",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                pages, "Adjunct: Conscious Sedation"
+            ),
+            "Once per Visit",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Adjunct: Conscious Sedation"
+                )
+            ),
+            "Once per Visit",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                pages, "Adjunct: Nightguards"
+            ),
+            "Once per Five Years",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Adjunct: Nightguards"
+                )
+            ),
+            "Once per Five Years",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Adjunct: Nightguards"
+            ),
+            "60",
+        )
+        self.assertNotEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Adjunct"),
+            "85",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(pages, "Adjunct"),
+            "Other - See plan notes",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(pages, "Adjunct")
+            ),
+            "",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                pages, "Adjunct: Sedation"
+            ),
+            "Twice per Year",
+        )
+        self.assertEqual(
+            imagen_row_form._limitation_text_for_form(
+                imagen_row_form._frequency_limitation_for_category(
+                    pages, "Adjunct: Sedation"
+                )
+            ),
+            "Twice per Year",
+        )
+        notes = imagen_row_form.plan_note_form_fields(pages)
+        self.assertFalse(
+            any(note["field"] == "sedation_d9223_limitations" for note in notes)
+        )
+        self.assertFalse(
+            any(note["field"] == "palliative_d9110_limitations" for note in notes)
+        )
+        sedation_notes = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Adjunct:", "x0": 20, "x1": 50, "top": 40},
+                {"text": "Sedation", "x0": 52, "x1": 90, "top": 40},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 40},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 40},
+                {"text": "-", "x0": 307, "x1": 312, "top": 40},
+                {"text": "See", "x0": 314, "x1": 328, "top": 40},
+                {"text": "plan", "x0": 330, "x1": 348, "top": 40},
+                {"text": "notes", "x0": 350, "x1": 370, "top": 40},
+            ]
+        ]
+        sedation = imagen_row_form.plan_note_form_fields(sedation_notes)[0]
+        self.assertEqual(sedation["field"], "sedation_d9223_limitations")
+        self.assertEqual(sedation["label"], "D9223 Sedation Limitations")
+        nitrous_notes = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Adjunct:", "x0": 20, "x1": 50, "top": 40},
+                {"text": "Conscious", "x0": 52, "x1": 90, "top": 40},
+                {"text": "Sedation", "x0": 92, "x1": 130, "top": 40},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 40},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 40},
+                {"text": "-", "x0": 307, "x1": 312, "top": 40},
+                {"text": "See", "x0": 314, "x1": 328, "top": 40},
+                {"text": "plan", "x0": 330, "x1": 348, "top": 40},
+                {"text": "notes", "x0": 350, "x1": 370, "top": 40},
+            ]
+        ]
+        nitrous = imagen_row_form.plan_note_form_fields(nitrous_notes)[0]
+        self.assertEqual(nitrous["field"], "nitrous_d9230_limitations")
+        self.assertEqual(nitrous["label"], "D9230 Nitrous Limitations")
+        nightguard_notes = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Adjunct:", "x0": 20, "x1": 50, "top": 40},
+                {"text": "Nightguards", "x0": 52, "x1": 100, "top": 40},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 40},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 40},
+                {"text": "-", "x0": 307, "x1": 312, "top": 40},
+                {"text": "See", "x0": 314, "x1": 328, "top": 40},
+                {"text": "plan", "x0": 330, "x1": 348, "top": 40},
+                {"text": "notes", "x0": 350, "x1": 370, "top": 40},
+            ]
+        ]
+        nightguard = imagen_row_form.plan_note_form_fields(nightguard_notes)[0]
+        self.assertEqual(nightguard["field"], "nightguard_d9944_limitations")
+        self.assertEqual(nightguard["label"], "D9944 Occlusal Guard Limitations")
+
+    def test_orthodontics_percentage_uses_exact_category(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "%Coverage", "x0": 236, "x1": 280, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Orthodontics", "x0": 20, "x1": 70, "top": 40},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 40},
+                {"text": "50", "x0": 268, "x1": 278, "top": 40},
+                {"text": "Orthodontics:", "x0": 20, "x1": 70, "top": 60},
+                {"text": "Child", "x0": 72, "x1": 95, "top": 60},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 60},
+                {"text": "80", "x0": 268, "x1": 278, "top": 60},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Orthodontics"),
+            "50",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Orthodontics: Child"
+            ),
+            "80",
+        )
+        self.assertEqual(
+            imagen_row_form._ortho_deductible_text(pages),
+            "NO",
+        )
+        waived = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 10},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 10},
+                {"text": "Orthodontics", "x0": 20, "x1": 70, "top": 40},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 40},
+                {"text": "Orthodontics:", "x0": 20, "x1": 70, "top": 60},
+                {"text": "Child", "x0": 72, "x1": 95, "top": 60},
+                {"text": "NO", "x0": 176, "x1": 188, "top": 60},
+            ]
+        ]
+        self.assertEqual(imagen_row_form._ortho_deductible_text(waived), "YES")
+        see_notes = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 10},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 10},
+                {"text": "Orthodontics", "x0": 20, "x1": 70, "top": 40},
+                {"text": "Other", "x0": 284, "x1": 305, "top": 40},
+                {"text": "-", "x0": 307, "x1": 312, "top": 40},
+                {"text": "See", "x0": 314, "x1": 328, "top": 40},
+                {"text": "plan", "x0": 330, "x1": 348, "top": 40},
+                {"text": "notes", "x0": 350, "x1": 370, "top": 40},
+            ]
+        ]
+        self.assertFalse(
+            any(
+                note["field"] == "orthodontics_notes"
+                for note in imagen_row_form.plan_note_form_fields(see_notes)
+            )
+        )
+
+    def test_not_covered_orthodontics_sets_the_other_ortho_details(self):
+        filled, updates = imagen_row_form.fill_missing_fields(
+            {
+                "ortho_age_limits": "19",
+                "ortho_lifetime_max": "1500",
+                "ortho_ltm_remaining": "400",
+                "ortho_deductible": "Deductible Apply",
+            },
+            {
+                "orthodontics_coverage": "0",
+                "ortho_age_limits": "19",
+                "ortho_lifetime_max": "1500",
+                "ortho_deductible": "Deductible Apply",
+            },
+        )
+        for key in (
+            "ortho_age_limits",
+            "ortho_lifetime_max",
+            "ortho_ltm_remaining",
+            "ortho_deductible",
+        ):
+            self.assertEqual(filled[key], "Not Covered")
+            self.assertEqual(updates[key], "Not Covered")
+        covered, covered_updates = imagen_row_form.fill_missing_fields(
+            {"ortho_age_limits": "19"},
+            {"orthodontics_coverage": "50", "ortho_lifetime_max": "1500"},
+        )
+        self.assertEqual(covered["ortho_age_limits"], "19")
+        self.assertEqual(covered["ortho_lifetime_max"], "1500")
+        self.assertNotIn("ortho_age_limits", covered_updates)
+        pdf_bytes = imagen_row_form.build_output_pdf_bytes(
+            {
+                "orthodontics_coverage": "0",
+                "ortho_age_limits": "19",
+                "ortho_lifetime_max": "1500",
+                "ortho_ltm_remaining": "400",
+                "ortho_deductible": "Deductible Apply",
+            }
+        )
+        text = imagen_row_form.extract_text_from_pdf_bytes(pdf_bytes)
+        self.assertIn("Not Covered", text)
+        self.assertNotIn("1500", text)
+        self.assertNotIn("400", text)
+        self.assertNotIn("Deductible Apply", text)
+
+    def test_date_verified_uses_the_same_date_validation(self):
+        self.assertEqual(imagen_row_form._format_mmddyyyy("3/4/2026"), "03/04/2026")
+        self.assertEqual(imagen_row_form._format_mmddyyyy("02/31/2026"), "")
+        values = imagen_row_form.values_from_form(
+            {
+                "date_verified": "3/4/2026",
+                "effective_date_of_plan": "02/31/2026",
+            }
+        )
+        self.assertEqual(values["date_verified"], "03/04/2026")
+        self.assertEqual(values["effective_date_of_plan"], "")
+
+    def test_deductible_applies_to_comes_from_benefit_plan_notes(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 8 * len(text), "top": top}
+
+        pages = [
+            [
+                word("Benefit", 20, 10),
+                word("Plan", 70, 10),
+                word("Notes", 100, 10),
+                word("Deductible", 20, 30),
+                word("Applies", 80, 30),
+                word("to:", 130, 30),
+                word("Basic,", 160, 30),
+                word("Major", 210, 30),
+                word("and", 20, 42),
+                word("Ortho", 50, 42),
+                word("Missing", 20, 60),
+                word("Tooth", 70, 60),
+                word("Clause:", 110, 60),
+                word("No", 160, 60),
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._deductible_applies_note(pages),
+            "Basic, Major and Ortho",
+        )
+        self.assertEqual(
+            imagen_row_form._deductible_applies_note(
+                [
+                    [
+                        word("Category", 20, 10),
+                        word("Waived", 176, 10),
+                        word("Restorative", 20, 30),
+                        word("NO", 176, 30),
+                    ]
+                ]
+            ),
+            "",
+        )
+
+    def test_annual_max_preventative_comes_from_benefit_plan_notes(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 8 * len(text), "top": top}
+
+        pages = [
+            [
+                word("Benefit", 20, 10),
+                word("Plan", 70, 10),
+                word("Notes", 100, 10),
+                word("Does", 20, 30),
+                word("Max", 55, 30),
+                word("Apply", 85, 30),
+                word("to", 120, 30),
+                word("Preventative:", 145, 30),
+                word("Yes", 240, 30),
+                word("FMX/Pano", 20, 48),
+                word("Shared", 70, 48),
+                word("freq?", 110, 48),
+                word("Yes/No", 150, 48),
+                word(":", 190, 48),
+                word("Yes", 200, 48),
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._max_applies_preventative_note(pages),
+            "Yes",
+        )
+
+    def test_waiting_periods_come_from_benefit_plan_notes(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 8 * len(text), "top": top}
+
+        pages = [
+            [
+                word("Benefit", 20, 10),
+                word("Plan", 70, 10),
+                word("Notes", 100, 10),
+                word("Waiting", 20, 30),
+                word("Period", 70, 30),
+                word("Applies:", 115, 30),
+                word("Yes", 175, 30),
+                word("-Prosthodontics", 205, 30),
+                word("and", 310, 30),
+                word("Implants", 340, 30),
+                word("12", 400, 30),
+                word("months", 420, 30),
+                word("Sealants", 20, 48),
+                word("(D1351)", 70, 48),
+                word("Perm", 120, 48),
+                word("Molars", 155, 48),
+                word("only?", 200, 48),
+                word(":", 240, 48),
+                word("Child", 250, 48),
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._waiting_period_applies_note(pages),
+            "Yes -Prosthodontics and Implants 12 months",
+        )
+
+    def test_perm_molars_come_from_sealants_benefit_plan_note(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 8 * len(text), "top": top}
+
+        pages = [
+            [
+                word("Benefit", 20, 10),
+                word("Plan", 70, 10),
+                word("Notes", 100, 10),
+                word("Sealants", 20, 30),
+                word("(D1351)", 80, 30),
+                word("Perm", 140, 30),
+                word("Molars", 175, 30),
+                word("only?", 220, 30),
+                word(":", 260, 30),
+                word("Child", 275, 30),
+                word("up", 320, 30),
+                word("to", 345, 30),
+                word("age", 370, 30),
+                word("9", 400, 30),
+                word("D9110", 20, 48),
+                word(":", 70, 48),
+                word("3x6", 85, 48),
+                word("months.", 115, 48),
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._perm_molars_note(pages),
+            "Child up to age 9",
+        )
+
+    def test_fillings_downgrade_comes_from_benefit_plan_notes(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 8 * len(text), "top": top}
+
+        pages = [
+            [
+                word("Benefit", 20, 10),
+                word("Plan", 70, 10),
+                word("Notes", 100, 10),
+                word("Fillings", 20, 30),
+                word("Downgrade(D2391):", 80, 30),
+                word("No", 220, 30),
+                word("Crowns", 20, 48),
+                word("Downgrade:-", 70, 48),
+                word("No", 160, 48),
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._fillings_downgrade_note(pages),
+            "No",
+        )
+
+    def test_quads_one_day_comes_from_srp_benefit_plan_note(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 8 * len(text), "top": top}
+
+        pages = [
+            [
+                word("Benefit", 20, 10),
+                word("Plan", 70, 10),
+                word("Notes", 100, 10),
+                word("SRP", 20, 30),
+                word("(D4341/D4342)", 50, 30),
+                word("How", 150, 30),
+                word("many", 180, 30),
+                word("quads", 220, 30),
+                word("allowed", 260, 30),
+                word("in", 320, 30),
+                word("one", 340, 30),
+                word("day?", 370, 30),
+                word("2", 410, 30),
+                word("D4910", 20, 48),
+                word("combined", 70, 48),
+                word("with", 130, 48),
+                word("D1110?", 160, 48),
+                word("Yes", 210, 48),
+            ]
+        ]
+        self.assertEqual(imagen_row_form._quads_one_day_note(pages), "2")
+
+    def test_d4910_combined_comes_from_benefit_plan_notes(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 8 * len(text), "top": top}
+
+        pages = [
+            [
+                word("Benefit", 20, 10),
+                word("Plan", 70, 10),
+                word("Notes", 100, 10),
+                word("D4910", 20, 30),
+                word("combined", 70, 30),
+                word("with", 130, 30),
+                word("D1110?", 165, 30),
+                word("Yes", 220, 30),
+                word("(Gingival", 20, 48),
+                word("Inflammation)", 90, 48),
+                word("D4346", 190, 48),
+                word("combined", 240, 48),
+                word("with", 300, 48),
+                word("D1110?", 335, 48),
+                word("Yes", 390, 48),
+            ]
+        ]
+        self.assertEqual(imagen_row_form._d4910_combined_note(pages), "Yes")
+
+    def test_prep_or_seat_comes_from_benefit_plan_notes(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 8 * len(text), "top": top}
+
+        pages = [
+            [
+                word("Benefit", 20, 10),
+                word("Plan", 70, 10),
+                word("Notes", 100, 10),
+                word("Paid", 20, 30),
+                word("on", 55, 30),
+                word("Prep", 75, 30),
+                word("or", 110, 30),
+                word("Seat", 130, 30),
+                word("Date?", 165, 30),
+                word("Seat", 210, 30),
+                word("Date", 245, 30),
+                word("Missing", 20, 48),
+                word("Tooth", 80, 48),
+                word("Clause:", 120, 48),
+                word("No", 175, 48),
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._prep_or_seat_note(pages),
+            "Seat Date",
+        )
+
+    def test_fluoride_plan_note_fills_the_limitation_without_a_text_field(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 20, "top": top}
+
+        coverage = [
+            word("Category", 20, 10),
+            word("Ded.", 176, 10),
+            word("Waived", 196, 10),
+            word("Frequency", 284, 10),
+            word("Preventive:", 20, 40),
+            word("Fluoride", 62, 40),
+            word("YES", 176, 40),
+            word("Other", 284, 40),
+            word("-", 306, 40),
+            word("See", 311, 40),
+            word("plan", 327, 40),
+            word("notes", 284, 49),
+            word("Preventive:", 20, 70),
+            word("Sealant", 62, 70),
+            word("YES", 176, 70),
+            word("Other", 284, 70),
+            word("-", 306, 70),
+            word("See", 311, 70),
+            word("plan", 327, 70),
+            word("notes", 284, 79),
+        ]
+        notes = [
+            word("Benefit", 20, 10),
+            word("Plan", 55, 10),
+            word("Notes", 80, 10),
+            word("Fluoride(D1206):", 22, 40),
+            word("NCB", 90, 40),
+            word("Sealants", 22, 58),
+            word("(D1351):", 70, 58),
+            word("NCB", 110, 58),
+        ]
+        pages = [coverage, notes]
+        self.assertEqual(imagen_row_form._fluoride_benefit_plan_note(pages), "NCB")
+        self.assertEqual(imagen_row_form._sealants_benefit_plan_note(pages), "NCB")
+        fields = imagen_row_form.plan_note_form_fields(pages)
+        self.assertFalse(
+            any(item["field"] == "fluoride_d1206_limitations" for item in fields)
+        )
+        self.assertFalse(
+            any(item["field"] == "sealants_limitations" for item in fields)
+        )
+        wrapped = [
+            word("Benefit", 20, 10),
+            word("Plan", 55, 10),
+            word("Notes", 80, 10),
+            word("Fluoride", 22, 40),
+            word("(D1206):", 70, 40),
+            word("Twice", 120, 40),
+            word("per", 150, 40),
+            word("calendar", 22, 52),
+            word("year", 70, 52),
+            word("Sealants", 22, 70),
+            word("(D1351):", 70, 70),
+            word("NCB", 120, 70),
+        ]
+        self.assertEqual(
+            imagen_row_form._fluoride_benefit_plan_note([coverage, wrapped]),
+            "Twice per calendar year",
+        )
+        missing_notes = imagen_row_form.plan_note_form_fields([coverage])
+        self.assertTrue(
+            any(item["field"] == "fluoride_d1206_limitations" for item in missing_notes)
+        )
+        self.assertTrue(
+            any(item["field"] == "sealants_limitations" for item in missing_notes)
+        )
+
+    def test_nightguard_plan_note_fills_the_limitation_without_a_text_field(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 20, "top": top}
+
+        coverage = [
+            word("Category", 20, 10),
+            word("Ded.", 176, 10),
+            word("Waived", 196, 10),
+            word("Frequency", 284, 10),
+            word("Adjunct:", 20, 40),
+            word("Nightguards", 62, 40),
+            word("NO", 176, 40),
+            word("Other", 284, 40),
+            word("-", 306, 40),
+            word("See", 311, 40),
+            word("plan", 327, 40),
+            word("notes", 284, 49),
+        ]
+        notes = [
+            word("Benefit", 20, 10),
+            word("Plan", 55, 10),
+            word("Notes", 80, 10),
+            word("Night/Occlusal", 22, 40),
+            word("Guard", 90, 40),
+            word("(D9944/D9945):", 120, 40),
+            word("1x", 190, 40),
+            word("per", 210, 40),
+            word("3", 230, 40),
+            word("cal", 245, 40),
+            word("years", 265, 40),
+            word("Ortho", 22, 58),
+            word("Coverage", 55, 58),
+        ]
+        pages = [coverage, notes]
+        self.assertEqual(
+            imagen_row_form._nightguard_benefit_plan_note(pages),
+            "1x per 3 cal years",
+        )
+        fields = imagen_row_form.plan_note_form_fields(pages)
+        self.assertFalse(
+            any(item["field"] == "nightguard_d9944_limitations" for item in fields)
+        )
+        self.assertTrue(
+            any(
+                item["field"] == "nightguard_d9944_limitations"
+                for item in imagen_row_form.plan_note_form_fields([coverage])
+            )
+        )
+
+    def test_nitrous_plan_note_fills_the_limitation_without_a_text_field(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 20, "top": top}
+
+        coverage = [
+            word("Category", 20, 10),
+            word("Ded.", 176, 10),
+            word("Waived", 196, 10),
+            word("Frequency", 284, 10),
+            word("Adjunct:", 20, 40),
+            word("Conscious", 62, 40),
+            word("Sedation", 100, 40),
+            word("NO", 176, 40),
+            word("Other", 284, 40),
+            word("-", 306, 40),
+            word("See", 311, 40),
+            word("plan", 327, 40),
+            word("notes", 284, 49),
+        ]
+        notes = [
+            word("Benefit", 20, 10),
+            word("Plan", 55, 10),
+            word("Notes", 80, 10),
+            word("Nitrous", 22, 40),
+            word("(D9230):", 70, 40),
+            word("NCB", 120, 40),
+            word("Night/Occlusal", 22, 58),
+            word("Guard", 90, 58),
+            word("(D9944/D9945):", 120, 58),
+            word("1x", 190, 58),
+        ]
+        pages = [coverage, notes]
+        self.assertEqual(imagen_row_form._nitrous_benefit_plan_note(pages), "NCB")
+        fields = imagen_row_form.plan_note_form_fields(pages)
+        self.assertFalse(
+            any(item["field"] == "nitrous_d9230_limitations" for item in fields)
+        )
+        self.assertTrue(
+            any(
+                item["field"] == "nitrous_d9230_limitations"
+                for item in imagen_row_form.plan_note_form_fields([coverage])
+            )
+        )
+
+    def test_perio_maint_plan_note_fills_the_limitation_without_a_text_field(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 20, "top": top}
+
+        coverage = [
+            word("Category", 20, 10),
+            word("Ded.", 176, 10),
+            word("Waived", 196, 10),
+            word("Frequency", 284, 10),
+            word("Periodontics:", 20, 40),
+            word("Perio", 80, 40),
+            word("Maintenance", 110, 40),
+            word("NO", 176, 40),
+            word("Other", 284, 40),
+            word("-", 306, 40),
+            word("See", 311, 40),
+            word("plan", 327, 40),
+            word("notes", 284, 49),
+        ]
+        notes = [
+            word("Benefit", 20, 10),
+            word("Plan", 55, 10),
+            word("Notes", 80, 10),
+            word("Perio", 22, 40),
+            word("Maintenance", 50, 40),
+            word("(D4910):", 110, 40),
+            word("4x", 160, 40),
+            word("per", 180, 40),
+            word("cal", 200, 40),
+            word("year,", 220, 40),
+            word("in", 250, 40),
+            word("combination", 270, 40),
+            word("with", 320, 40),
+            word("routine", 350, 40),
+            word("cleanings", 390, 40),
+            word("Arestin", 22, 58),
+            word("(D4381):", 70, 58),
+            word("3x", 120, 58),
+        ]
+        pages = [coverage, notes]
+        self.assertEqual(
+            imagen_row_form._perio_maint_benefit_plan_note(pages),
+            "4x per cal year, in combination with routine cleanings",
+        )
+        fields = imagen_row_form.plan_note_form_fields(pages)
+        self.assertFalse(
+            any(item["field"] == "perio_maint_limitations" for item in fields)
+        )
+        self.assertTrue(
+            any(
+                item["field"] == "perio_maint_limitations"
+                for item in imagen_row_form.plan_note_form_fields([coverage])
+            )
+        )
+
+    def test_arestin_plan_note_fills_the_limitation_without_a_text_field(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 20, "top": top}
+
+        coverage = [
+            word("Category", 20, 10),
+            word("Ded.", 176, 10),
+            word("Waived", 196, 10),
+            word("Frequency", 284, 10),
+            word("Periodontics:", 20, 40),
+            word("Arestin", 80, 40),
+            word("NO", 176, 40),
+            word("Other", 284, 40),
+            word("-", 306, 40),
+            word("See", 311, 40),
+            word("plan", 327, 40),
+            word("notes", 284, 49),
+        ]
+        notes = [
+            word("Benefit", 20, 10),
+            word("Plan", 55, 10),
+            word("Notes", 80, 10),
+            word("Arestin", 22, 40),
+            word("(D4381):", 70, 40),
+            word("3x", 120, 40),
+            word("per", 140, 40),
+            word("1", 160, 40),
+            word("cal", 175, 40),
+            word("year", 195, 40),
+            word("Nitrous", 22, 58),
+            word("(D9230):", 70, 58),
+            word("NCB", 120, 58),
+        ]
+        pages = [coverage, notes]
+        self.assertEqual(
+            imagen_row_form._arestin_benefit_plan_note(pages),
+            "3x per 1 cal year",
+        )
+        fields = imagen_row_form.plan_note_form_fields(pages)
+        self.assertFalse(
+            any(item["field"] == "arestin_d4381_limitations" for item in fields)
+        )
+        self.assertTrue(
+            any(
+                item["field"] == "arestin_d4381_limitations"
+                for item in imagen_row_form.plan_note_form_fields([coverage])
+            )
+        )
+
+    def test_limited_exams_plan_note_fills_the_limitation_without_a_text_field(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 20, "top": top}
+
+        coverage = [
+            word("Category", 20, 10),
+            word("Ded.", 176, 10),
+            word("Waived", 196, 10),
+            word("Frequency", 284, 10),
+            word("Diagnostic:", 20, 40),
+            word("Limited", 80, 40),
+            word("Exam", 120, 40),
+            word("YES", 176, 40),
+            word("Other", 284, 40),
+            word("-", 306, 40),
+            word("See", 311, 40),
+            word("plan", 327, 40),
+            word("notes", 284, 49),
+        ]
+        notes = [
+            word("Benefit", 20, 10),
+            word("Plan", 55, 10),
+            word("Notes", 80, 10),
+            word("Exams", 22, 40),
+            word("(D0120/D0140/D0150):", 60, 40),
+            word("2x", 160, 40),
+            word("per", 180, 40),
+            word("cal", 200, 40),
+            word("year", 220, 40),
+            word("Do", 250, 40),
+            word("exams", 270, 40),
+            word("share", 300, 40),
+            word("freq:", 340, 40),
+            word("Yes", 370, 40),
+            word("Bitewings", 22, 58),
+            word("(D0274):", 80, 58),
+            word("1x", 130, 58),
+        ]
+        pages = [coverage, notes]
+        self.assertEqual(
+            imagen_row_form._exams_benefit_plan_note(pages),
+            "2x per cal year Do exams share freq: Yes",
+        )
+        fields = imagen_row_form.plan_note_form_fields(pages)
+        self.assertFalse(
+            any(item["field"] == "limited_exams_limitations" for item in fields)
+        )
+        self.assertTrue(
+            any(
+                item["field"] == "limited_exams_limitations"
+                for item in imagen_row_form.plan_note_form_fields([coverage])
+            )
+        )
+
+    def test_upload_pdf_name_must_match_the_link(self):
+        self.assertEqual(
+            imagen_row_form.upload_pdf_name_error(
+                "Dobis, William - UCCI.pdf",
+                "Dobis, William",
+                "UCCI",
+            ),
+            "",
+        )
+        self.assertEqual(
+            imagen_row_form.upload_pdf_name_error(
+                "dobis, william - ucci.PDF",
+                " Dobis,  William ",
+                "UCCI",
+            ),
+            "",
+        )
+        for filename in (
+            "Dobis, William- Denticon.pdf",
+            "Dobis, William -Denticon.pdf",
+            "Dobis, William-Denticon.pdf",
+        ):
+            self.assertEqual(
+                imagen_row_form.upload_pdf_name_error(
+                    filename,
+                    "Dobis, William",
+                    "Denticon",
+                ),
+                "",
+                filename,
+            )
+        self.assertEqual(
+            imagen_row_form.upload_pdf_name_error(
+                "Mary-Jane Doe-Aetna.pdf",
+                "Mary-Jane Doe",
+                "Aetna",
+            ),
+            "",
+        )
+        for filename in (
+            "Joslin, Cendy - Paramount Dental/HRI.pdf",
+            "Joslin, Cendy - Paramount Dental:HRI.pdf",
+            "Joslin, Cendy - Paramount DentalHRI.pdf",
+            "Joslin, Cendy Paramount Paramount Dental:HRI.pdf",
+        ):
+            self.assertEqual(
+                imagen_row_form.upload_pdf_name_error(
+                    filename,
+                    "Joslin, Cendy",
+                    "Paramount Dental/HRI",
+                ),
+                "",
+                filename,
+            )
+        self.assertIn(
+            "Paramount Dental/HRI.pdf",
+            imagen_row_form.upload_pdf_name_error(
+                "Joslin, Cendy - UHC.pdf",
+                "Joslin, Cendy",
+                "Paramount Dental/HRI",
+            ),
+        )
+        self.assertIn(
+            "Paramount Dental/HRI.pdf",
+            imagen_row_form.upload_pdf_name_error(
+                "Joslin, Cendyfoo - Paramount DentalHRI.pdf",
+                "Joslin, Cendy",
+                "Paramount Dental/HRI",
+            ),
+        )
+        mismatch = imagen_row_form.upload_pdf_name_error(
+            "Other, Patient - UCCI.pdf",
+            "Dobis, William",
+            "UCCI",
+        )
+        self.assertIn("Dobis, William - UCCI.pdf", mismatch)
+        self.assertIn(
+            "Patient Name and (PMS) Payer",
+            imagen_row_form.upload_pdf_name_error("Dobis, William - UCCI.pdf", "", "UCCI"),
+        )
+        self.assertEqual(
+            imagen_row_form.upload_pdf_name_error("Any Plan.pdf", "", ""),
+            "",
+        )
+        self.assertEqual(
+            imagen_row_form.output_pdf_download_name(
+                {
+                    "patient_name": "Joslin, Cendy",
+                    "pms_payer": "Paramount Dental/HRI",
+                    "pms_patient_id": "67890",
+                },
+                "bv",
+            ),
+            "Joslin, Cendy-Paramount DentalHRI-67890-BV.pdf",
+        )
+        self.assertEqual(
+            imagen_row_form.output_pdf_download_name(
+                {
+                    "patient_name": "Joslin, Cendy",
+                    "pms_payer": "Paramount Dental/HRI",
+                    "pms_patient_id": "67890",
+                },
+                "ev",
+            ),
+            "Joslin, Cendy-Paramount DentalHRI-67890-EV.pdf",
+        )
+        self.assertEqual(
+            imagen_row_form.output_pdf_download_name(
+                {
+                    "patient_name": "Jane Doe",
+                    "pms_payer": "Aetna",
+                    "pms_patient_id": "AB-12345",
+                },
+                "bv",
+            ),
+            "Jane Doe-Aetna-AB12345-BV.pdf",
+        )
+
+    def test_missing_required_fields(self):
+        missing = imagen_row_form.missing_required_fields({"patient_name": "Jane"})
+        self.assertIn("Patient DOB", missing)
+        self.assertNotIn("Patient Name", missing)
+
+    def test_has_form_query(self):
+        self.assertTrue(imagen_row_form.has_form_query({"patient_name": "Jane"}))
+        self.assertFalse(imagen_row_form.has_form_query({"other": "x"}))
+
+
+    def test_two_line_coverage_header_keeps_percent_and_frequency(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 20, "top": top}
+
+        pages = [[
+            word("Category", 20, 10),
+            word("Pre-Auth", 153, 10),
+            word("Ded.", 211, 10),
+            word("%Coverage", 267, 10),
+            word("Frequency", 314, 10),
+            word("Age", 391, 10),
+            word("Age", 456, 10),
+            word("Waiting", 535, 10),
+            word("Required", 153, 22),
+            word("Waived", 211, 22),
+            word("Limitation", 314, 22),
+            word("Diagnostic", 20, 40),
+            word("NO", 153, 40),
+            word("YES", 211, 40),
+            word("100", 295, 40),
+            word("Once", 314, 40),
+            word("every", 336, 40),
+            word("6", 357, 40),
+            word("month", 314, 52),
+            word("of", 339, 52),
+            word("Date", 348, 52),
+            word("of", 367, 52),
+            word("Service", 314, 64),
+            word("Prosth,", 20, 80),
+            word("Removable:", 47, 80),
+            word("NO", 153, 80),
+            word("NO", 211, 80),
+            word("50", 299, 80),
+            word("Once", 314, 80),
+            word("per", 336, 80),
+            word("Ten", 349, 80),
+            word("Dentures/Partials", 20, 92),
+            word("Benefit", 314, 92),
+            word("Years", 341, 92),
+        ]]
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Diagnostic"),
+            "100",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(pages, "Diagnostic"),
+            "Once every 6 month of Date of Service",
+        )
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(
+                pages, "Prosth, Removable: Dentures/Partials"
+            ),
+            "50",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(
+                pages, "Prosth, Removable: Dentures/Partials"
+            ),
+            "Once per Ten Benefit Years",
+        )
+
+    def test_coverage_and_bone_graft_work_without_pre_auth(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 20, "top": top}
+
+        pages = [[
+            word("Category", 20, 10),
+            word("Ded.", 176, 10),
+            word("Waived", 195, 10),
+            word("%Coverage", 235, 10),
+            word("Frequency", 283, 10),
+            word("Age", 375, 10),
+            word("Waiting", 535, 10),
+            word("Diagnostic", 20, 40),
+            word("YES", 176, 40),
+            word("100", 260, 40),
+            word("Twice", 283, 40),
+            word("per", 310, 40),
+            word("Benefit", 330, 40),
+            word("Year", 360, 40),
+            word("Code", 28, 80),
+            word("Ded.", 176, 80),
+            word("Waived", 195, 80),
+            word("%Coverage", 244, 80),
+            word("Frequency", 283, 80),
+            word("Age", 375, 80),
+            word("D7953", 32, 100),
+            word("NO", 176, 100),
+            word("70", 260, 100),
+            word("Once", 283, 100),
+            word("per", 310, 100),
+            word("84", 330, 100),
+            word("Month", 345, 100),
+        ]]
+        self.assertEqual(
+            imagen_row_form._coverage_percent_for_category(pages, "Diagnostic"),
+            "100",
+        )
+        self.assertEqual(
+            imagen_row_form._frequency_limitation_for_category(pages, "Diagnostic"),
+            "Twice per Benefit Year",
+        )
+        self.assertEqual(imagen_row_form._procedure_code_coverage(pages, "D7953"), "70")
+        self.assertEqual(
+            imagen_row_form._procedure_code_frequency(pages, "D7953"),
+            "Once per 84 Month",
+        )
+
+    def test_bone_graft_works_when_pre_auth_wraps_waived(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 20, "top": top}
+
+        pages = [[
+            word("Code", 20, 10),
+            word("Pre-Auth", 153, 10),
+            word("Ded.", 211, 10),
+            word("%Coverage", 267, 10),
+            word("Frequency", 314, 10),
+            word("Age", 391, 10),
+            word("Required", 153, 22),
+            word("Waived", 211, 22),
+            word("D7953", 32, 40),
+            word("NO", 153, 40),
+            word("NO", 211, 40),
+            word("70", 295, 40),
+            word("Once", 314, 40),
+            word("per", 336, 40),
+            word("site", 350, 40),
+        ]]
+        self.assertEqual(imagen_row_form._procedure_code_coverage(pages, "D7953"), "70")
+        self.assertEqual(
+            imagen_row_form._procedure_code_frequency(pages, "D7953"),
+            "Once per site",
+        )
+
+class ImagenRowFormRoutesTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from excel_comparison import app
+
+        app.config["TESTING"] = True
+        cls.client = app.test_client()
+
+    def test_blank_form_is_empty_and_patient_link_is_separate(self):
+        blank = self.client.get("/imagen-row")
+        self.assertEqual(blank.status_code, 200)
+        html = blank.get_data(as_text=True)
+        self.assertIn('id="patient_name"', html)
+        self.assertIn('id="ortho_lifetime_max"', html)
+        self.assertIn("Ortho Lifetime Max", html)
+        self.assertNotIn('type="hidden" id="ortho_lifetime_max"', html)
+        self.assertIn('id="ortho_age_limits"', html)
+        self.assertIn("Age Limits", html)
+        self.assertNotIn('type="hidden" id="ortho_age_limits"', html)
+        self.assertNotIn('value="Jane Doe"', html)
+        self.assertNotIn("Blank Imagen Row Form", html)
+        removed = self.client.get("/blank-imagen-row")
+        self.assertEqual(removed.status_code, 404)
+        linked = self.client.get("/imagen-row?patient_name=Jane+Doe&pms_payer=Aetna")
+        linked_html = linked.get_data(as_text=True)
+        self.assertIn("Jane Doe", linked_html)
+        self.assertIn("Aetna", linked_html)
+
+    def test_root_without_query_redirects_to_comparison(self):
+        response = self.client.get("/")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/comparison", response.headers["Location"])
+
+    def test_root_with_query_prefills_form(self):
+        response = self.client.get(
+            "/?patient_name=Jane+Doe&patient_dob=01%2F15%2F2010"
+            "&subscriber_name=John+Doe&subscriber_dob=03%2F02%2F1980"
+            "&pms_subscriber_id=12345&pms_payer=Aetna"
+            "&appointment_date=10%2F06%2F2026&provider_name=Dr.+Smith"
+            "&location=Main+Office&pms_patient_id=67890"
+        )
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn("Jane Doe", html)
+        self.assertIn("01/15/2010", html)
+        self.assertIn("John Doe", html)
+        self.assertIn("Aetna", html)
+        self.assertIn("12345", html)
+        self.assertIn("10/06/2026", html)
+        self.assertIn("Dr. Smith", html)
+        self.assertIn("Main Office", html)
+        self.assertIn("Appointment Date", html)
+        self.assertIn("Provider Name", html)
+        self.assertIn('id="location"', html)
+        self.assertIn("67890", html)
+        self.assertIn("(PMS) Patient ID", html)
+        self.assertLess(html.index("EV Required"), html.index("BV Required"))
+        self.assertLess(html.index("Age Limit on Fluoride?"), html.index("BV Required"))
+        self.assertLess(html.index(">Age Limits<"), html.index("Ortho Lifetime Max"))
+        self.assertLess(html.index("Ortho Lifetime Max"), html.index("BV Required"))
+        self.assertLess(html.index("Ortho LTM Remaining"), html.index("Verified By"))
+        self.assertLess(html.index("Verified By"), html.index("BV Required"))
+        self.assertLess(html.index("BV Required"), html.index("Perm Molars only?"))
+        self.assertIn('id="ev-plan-note-fields"', html)
+        self.assertIn('id="bv-plan-note-fields"', html)
+        self.assertIn('id="pdf_source"', html)
+        self.assertIn("Other (Denticon)", html)
+        self.assertIn(">MetLife<", html)
+        self.assertIn('id="pdf" name="pdf" accept="application/pdf,.pdf" disabled', html)
+        for _title, section_fields in imagen_row_form.OPTIONAL_FIELD_SECTIONS:
+            for _key, label in section_fields:
+                self.assertIn(label, html)
+        self.assertIn("form-grid", html)
+        self.assertIn('type="date"', html)
+        self.assertIn('placeholder="MM/DD/YYYY"', html)
+        self.assertIn('id="date_verified"', html)
+        self.assertIn('id="date_verified_picker"', html)
+        self.assertIn('id="edit-filled-btn"', html)
+        self.assertIn("Edit filled fields", html)
+        self.assertIn('id="patient_name"', html)
+        self.assertIn("readonly", html)
+        self.assertIn('id="process-btn" disabled', html)
+        self.assertIn("Process BV form", html)
+        self.assertIn("Processing BV form", html)
+        self.assertIn('id="process-ev-btn" disabled', html)
+        self.assertIn("Process EV Form", html)
+        self.assertIn("Processing EV form", html)
+        self.assertRegex(html, r'id="verified_by"[^>]*data-ev-field="1"')
+        self.assertRegex(html, r'id="age_limit_sealants"[^>]*data-ev-field="1"')
+        self.assertRegex(html, r'id="ortho_age_limits"[^>]*data-ev-field="1"')
+        self.assertRegex(html, r'id="ortho_lifetime_max"[^>]*data-ev-field="1"')
+        self.assertRegex(html, r'id="ortho_ltm_remaining"[^>]*data-ev-field="1"')
+        self.assertNotRegex(html, r'id="perm_molars_only"[^>]*data-ev-field')
+        self.assertNotRegex(html, r'id="exam"[^>]*data-ev-field')
+        self.assertNotRegex(html, r'id="coordination_of_benefits"[^>]*data-ev-field')
+        self.assertNotRegex(html, r'id="deductible_applies_to"[^>]*data-ev-field')
+        self.assertNotRegex(html, r'id="missing_tooth_clause"[^>]*data-ev-field')
+        self.assertNotRegex(html, r'id="fmx_pano_shared_freq"[^>]*data-ev-field')
+        bv_html = html.split('requirement-heading">BV Required', 1)[1]
+        for field_id in (
+            "coordination_of_benefits",
+            "deductible_applies_to",
+            "missing_tooth_clause",
+            "fmx_pano_shared_freq",
+        ):
+            self.assertIn('id="%s"' % field_id, bv_html)
+            self.assertNotIn('id="%s"' % field_id, html.split("BV Required", 1)[0])
+        self.assertIn("border: 2px solid #d32f2f", html)
+        self.assertIn("border: 2px solid #b8860b", html)
+        self.assertIn('id="preview-loader"', html)
+        self.assertIn('Filling details…', html)
+        self.assertIn('This is EV Question', html)
+        self.assertIn('This is BV Question', html)
+        self.assertNotIn('Please fill this field.', html)
+
+    def test_process_rejects_missing_fields(self):
+        response = self.client.post(
+            "/imagen-row/process", data={"patient_name": "Jane Doe"}
+        )
+        self.assertEqual(response.status_code, 400)
+        payload = response.get_json()
+        self.assertIn("Fill missing fields first", payload["error"])
+
+    def test_process_downloads_pdf(self):
+        data = {key: "x" for key in imagen_row_form.FORM_FIELD_KEYS}
+        data["patient_name"] = "Jane Doe"
+        data["pms_payer"] = "Aetna"
+        data["appointment_date"] = "10/06/2026"
+        response = self.client.post("/imagen-row/process", data=data)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/pdf")
+        self.assertTrue(response.data.startswith(b"%PDF"))
+        disposition = response.headers.get("Content-Disposition", "")
+        self.assertIn("attachment", disposition)
+
+    def test_history_manual_entries_are_bold(self):
+        import pdfplumber
+
+        pdf_bytes = imagen_row_form.build_output_pdf_bytes(
+            {
+                "patient_name": "Jane Doe",
+                "exam": "01/2024",
+                "verified_by": "Agent Smith",
+                "date_verified": "11/28/2026",
+            }
+        )
+
+        def font_for(data, needle):
+            with pdfplumber.open(io.BytesIO(data)) as pdf:
+                chars = [
+                    char
+                    for page in pdf.pages
+                    for char in page.chars
+                ]
+            ordered = sorted(chars, key=lambda char: (round(char["top"], 1), char["x0"]))
+            text = "".join(char["text"] for char in ordered)
+            index = text.find(needle)
+            self.assertGreaterEqual(index, 0, needle)
+            return ordered[index]["fontname"]
+
+        self.assertNotIn("Bold", font_for(pdf_bytes, "01/2024"))
+        self.assertIn("Bold", font_for(pdf_bytes, "Agent Smith"))
+        self.assertIn("Bold", font_for(pdf_bytes, "11/28/2026"))
+        self.assertNotIn("Bold", font_for(pdf_bytes, "Jane Doe"))
+
+        typed = imagen_row_form.build_output_pdf_bytes(
+            {
+                "exam": "02/2024",
+                "_manual_fields": ["exam"],
+            }
+        )
+        self.assertIn("Bold", font_for(typed, "02/2024"))
+
+    def test_typed_fields_are_bold_and_link_fields_stay_regular(self):
+        import pdfplumber
+
+        pdf_bytes = imagen_row_form.build_output_pdf_bytes(
+            {
+                "patient_name": "Jane Doe",
+                "patient_dob": "01/15/2010",
+                "group_name": "Acme Dental",
+                "periodic_exams": "80",
+                "pas_d0220_limitations": "Typed note",
+                "_manual_fields": [
+                    "patient_dob",
+                    "group_name",
+                    "periodic_exams",
+                    "pas_d0220_limitations",
+                ],
+            }
+        )
+
+        def font_for(needle):
+            with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+                chars = [char for page in pdf.pages for char in page.chars]
+            ordered = sorted(chars, key=lambda char: (round(char["top"], 1), char["x0"]))
+            text = "".join(char["text"] for char in ordered)
+            index = text.find(needle)
+            self.assertGreaterEqual(index, 0, needle)
+            return ordered[index]["fontname"]
+
+        self.assertNotIn("Bold", font_for("Jane Doe"))
+        self.assertIn("Bold", font_for("01/15/2010"))
+        self.assertIn("Bold", font_for("Acme Dental"))
+        self.assertIn("Bold", font_for("80%"))
+        self.assertIn("Bold", font_for("Typed note"))
+
+        page = self.client.get("/imagen-row")
+        html = page.get_data(as_text=True)
+        self.assertIn('name="manual_fields"', html)
+        self.assertIn("markManual", html)
+        response = self.client.post(
+            "/imagen-row/process",
+            data={
+                "patient_name": "Jane Doe",
+                "patient_dob": "01/15/2010",
+                "subscriber_name": "John Doe",
+                "subscriber_dob": "03/02/1980",
+                "pms_subscriber_id": "12345",
+                "pms_payer": "Aetna",
+                "pms_patient_id": "67890",
+                "appointment_date": "10/06/2026",
+                "provider_name": "Dr Smith",
+                "location": "Main",
+                "group_name": "Acme Dental",
+                "manual_fields": '["group_name"]',
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        with pdfplumber.open(io.BytesIO(response.data)) as pdf:
+            chars = [char for page in pdf.pages for char in page.chars]
+        ordered = sorted(chars, key=lambda char: (round(char["top"], 1), char["x0"]))
+        text = "".join(char["text"] for char in ordered)
+        index = text.find("Acme Dental")
+        self.assertGreaterEqual(index, 0)
+        self.assertIn("Bold", ordered[index]["fontname"])
+        name_index = text.find("Jane Doe")
+        self.assertNotIn("Bold", ordered[name_index]["fontname"])
+
+    def test_process_ev_downloads_one_page_through_sealant_age_limit(self):
+        data = {key: "x" for key in imagen_row_form.EV_FORM_FIELD_KEYS}
+        data["patient_name"] = "Jane Doe"
+        data["pms_payer"] = "Aetna"
+        data["appointment_date"] = "10/06/2026"
+        data["effective_date_of_plan"] = "01/01/2026"
+        data["verified_by"] = "Agent Smith"
+        data["date_verified"] = "11/28/2026"
+        data["age_limit_sealants"] = "15"
+        response = self.client.post("/imagen-row/process-ev", data=data)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.data.startswith(b"%PDF"))
+        self.assertIn("Jane Doe-Aetna-x-EV.pdf", response.headers.get("Content-Disposition", ""))
+        text, _words, pages = imagen_row_form._read_pdf_text_and_words(response.data)
+        self.assertEqual(len(pages), 1)
+        self.assertIn("Age Limit on Sealants", text)
+        self.assertIn("15", text)
+        self.assertLess(text.index("Age Limit on Sealants"), text.index("Verified By"))
+        self.assertLess(text.index("Verified By"), text.index("Date Verified"))
+        self.assertIn("Agent Smith", text)
+        self.assertIn("11/28/2026", text)
+        self.assertNotIn("Perm Molars only?", text)
+        self.assertNotIn("Orthodontics", text)
+
+    def test_process_ev_rejects_blank_page_fields(self):
+        response = self.client.post("/imagen-row/process-ev", data={})
+        self.assertEqual(response.status_code, 400)
+        payload = response.get_json()
+        self.assertIn("Age Limit on Sealants", payload["error"])
+        self.assertIn("Age Limits", payload["error"])
+        self.assertIn("Ortho Lifetime Max", payload["error"])
+        self.assertIn("Ortho LTM Remaining", payload["error"])
+        self.assertIn("Verified By", payload["error"])
+
+    def test_preview_returns_inline_pdf(self):
+        data = {key: "x" for key in imagen_row_form.FORM_FIELD_KEYS}
+        data["patient_name"] = "Jane Doe"
+        data["pms_payer"] = "Aetna"
+        data["appointment_date"] = "10/06/2026"
+        response = self.client.post("/imagen-row/preview", data=data)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/pdf")
+        self.assertTrue(response.data.startswith(b"%PDF"))
+        disposition = response.headers.get("Content-Disposition", "")
+        self.assertIn("inline", disposition)
+
+    def test_build_output_pdf_contains_personal_information_table(self):
+        pdf_bytes = imagen_row_form.build_output_pdf_bytes(
+            {
+                "patient_name": "Jane Doe",
+                "patient_dob": "01/15/2010",
+                "subscriber_name": "John Doe",
+                "subscriber_dob": "03/02/1980",
+                "pms_subscriber_id": "12345",
+                "pms_payer": "Aetna",
+                "appointment_date": "10/06/2026",
+                "provider_name": "Dr. Smith",
+                "location": "Main Office",
+                "pms_patient_id": "67890",
+                "insurance_mailing_address": "123 Main St",
+                "payer_id": "PAYER99",
+                "plan_id": "56910",
+                "group_name": "Acme Group",
+                "provider_network_status": "In Network",
+                "coordination_of_benefits": "Primary",
+                "effective_date_of_plan": "01/01/2026",
+                "annual_max_remaining": "$1200",
+                "individual_deductible_met": "$50",
+                "family_deductible_met": "$100",
+                "preventative_subject_to_annual_max": "No",
+                "missing_tooth_clause": "Y",
+                "fmx_pano_shared_freq": "Yes",
+                "perm_molars_only": "Yes",
+                "downgrades_posterior_composites": "No",
+                "crowns_downgrade": "To metal",
+                "paid_at_prep_or_seat": "Seat",
+                "frequency_d4910_d1110": "Combined",
+                "quads_allowed_one_day": "2",
+                "ortho_ltm_remaining": "$500",
+                "exam": "01/2024",
+                "prophy": "02/2024",
+                "bitewings": "03/2024",
+                "fluoride": "04/2024",
+                "pano_fmx": "05/2024",
+                "verified_by": "Agent Smith",
+                "date_verified": "11/28/2026",
+                "periodic_exams": "100",
+                "fluoride_d1206": "0",
+                "preventative": "0",
+                "basic": "80",
+                "age_limit_fluoride": "19",
+            }
+        )
+        text = imagen_row_form.extract_text_from_pdf_bytes(pdf_bytes)
+        self.assertIn("Personal Information", text)
+        self.assertIn("Location Name/ Doctor Name", text)
+        self.assertIn("Main Office/ Dr. Smith", text)
+        self.assertIn("Appointment Date", text)
+        self.assertIn("10/06/2026", text)
+        self.assertLess(
+            text.index("Location Name/ Doctor Name"),
+            text.index("Patient name, DOB"),
+        )
+        self.assertLess(text.index("Appointment Date"), text.index("Patient name, DOB"))
+        self.assertIn("Patient name, DOB", text)
+        self.assertIn("Jane Doe", text)
+        self.assertIn("01/15/2010", text)
+        self.assertIn("Subscriber ID #", text)
+        self.assertIn("Patient ID #", text)
+        self.assertIn("67890", text)
+        self.assertIn("Insurance Company/Phone #", text)
+        self.assertIn("Aetna", text)
+        self.assertIn("Insurance Mailing Address", text)
+        self.assertIn("123 Main St", text)
+        self.assertIn("Payer ID #", text)
+        self.assertIn("PAYER99", text)
+        self.assertIn("Plan ID", text)
+        self.assertIn("56910", text)
+        self.assertLess(text.index("Plan ID"), text.index("Group Number"))
+        self.assertIn("Group Name", text)
+        self.assertIn("Acme Group", text)
+        self.assertIn("Group Number", text)
+        self.assertIn("Provider Network Status", text)
+        self.assertIn("In Network", text)
+        self.assertIn("Coordination of Benefits", text)
+        self.assertIn("Primary", text)
+        self.assertIn("Benefit Breakdown", text)
+        self.assertIn("Effective Date of Plan", text)
+        self.assertIn("01/01/2026", text)
+        self.assertIn("Calendar or Fiscal Year", text)
+        self.assertIn("Annual Max Amount", text)
+        self.assertIn("Annual Max Remaining", text)
+        self.assertIn("$1200", text)
+        self.assertIn("Individual Deductible", text)
+        self.assertIn("Individual Deductible Remaining", text)
+        self.assertIn("$50", text)
+        self.assertIn("Family Deductible", text)
+        self.assertIn("Family Deductible Remaining", text)
+        self.assertIn("$100", text)
+        self.assertIn("Deductible Applies to:", text)
+        self.assertIn("Prev/Basic/Major/Ortho", text)
+        self.assertIn("Does Max Apply to Preventative", text)
+        self.assertIn("Coverage Percentage", text)
+        self.assertIn("Limitations", text)
+        self.assertIn("Preventative", text)
+        self.assertIn("Basic", text)
+        self.assertIn("Major", text)
+        self.assertIn("Endo", text)
+        self.assertIn("Perio", text)
+        self.assertIn("Oral Surgery", text)
+        self.assertIn("Missing Tooth Clause?", text)
+        self.assertIn("Waiting Periods?", text)
+        self.assertIn("Frequencies, Coverage", text)
+        self.assertIn("Percentage", text)
+        self.assertIn("Limitations", text)
+        self.assertIn("Periodic Exams (D0120)", text)
+        self.assertIn("Limited Exams (D0140)", text)
+        self.assertIn("FMX/Pano Frequency", text)
+        self.assertIn("D0210/D0330", text)
+        self.assertIn("FMX/Pano Shared freq?", text)
+        self.assertIn("D0220: PAs", text)
+        self.assertIn("Bitewings (D0274)", text)
+        self.assertIn("Prophy (D1120 or D1110)", text)
+        self.assertIn("Fluoride (D1206)", text)
+        self.assertIn("100%", text)
+        self.assertEqual(text.count("Not Covered"), 2)
+        self.assertIn("80", text)
+        self.assertNotIn("19%", text)
+        self.assertIn("19", text)
+        self.assertIn("Age Limit on Fluoride?", text)
+        self.assertIn("Sealants (D1351)", text)
+        self.assertIn("Age Limit on Sealants", text)
+        self.assertIn("Perm Molars only?", text)
+        self.assertIn("D2391 Posterior Composite", text)
+        self.assertIn("Fillings Downgrade(D2391)", text)
+        self.assertIn("D2740 Posterior Crown:", text)
+        self.assertIn("Crowns Downgrade:", text)
+        self.assertIn("D2950 Build Up", text)
+        self.assertIn("Paid at Prep or Seat Date?", text)
+        self.assertIn("Endo D3310", text)
+        self.assertIn("Perio Maintenance (D4910)", text)
+        self.assertIn("Frequency of D4910 combined", text)
+        self.assertIn("D1110?", text)
+        self.assertIn("Scaling & Root Planning", text)
+        self.assertIn("D4341/D4342", text)
+        self.assertIn("How many quads allowed in one", text)
+        self.assertIn("D4381 Arestin", text)
+        self.assertIn("D4355 FMD", text)
+        self.assertIn("D5110 Denture", text)
+        self.assertIn("D6010 Implant", text)
+        self.assertIn("D6057 Abutment", text)
+        self.assertIn("D6058 Implant Crown", text)
+        self.assertIn("D7140 Simple Extraction", text)
+        self.assertIn("D7210 Surgical Extraction", text)
+        self.assertIn("D7953 Bone Graft", text)
+        self.assertIn("D9110 Palliative", text)
+        self.assertIn("D9223 Sedation", text)
+        self.assertIn("D9230 Nitrous", text)
+        self.assertIn("D9944 Occlusal", text)
+        self.assertIn("Guard/Limitation", text)
+        self.assertIn("Orthodontics", text)
+        self.assertIn("Age Limits", text)
+        self.assertIn("Ortho Lifetime Max", text)
+        self.assertIn("Ortho LTM Remaining", text)
+        self.assertIn("$500", text)
+        self.assertIn("Ortho Deductible", text)
+        self.assertIn("History", text)
+        self.assertIn("Exam", text)
+        self.assertIn("Prophy", text)
+        self.assertIn("Bitewings", text)
+        self.assertIn("Fluoride", text)
+        self.assertIn("Pano/ FMX", text)
+        self.assertIn("01/2024", text)
+        self.assertIn("02/2024", text)
+        self.assertIn("03/2024", text)
+        self.assertIn("04/2024", text)
+        self.assertIn("05/2024", text)
+        self.assertIn("Verified By", text)
+        self.assertIn("Agent Smith", text)
+        self.assertIn("Date Verified", text)
+        self.assertIn("11/28/2026", text)
+
+    def test_extract_pdf_fills_only_missing_fields(self):
+        from reportlab.lib.pagesizes import letter
+        from reportlab.pdfgen import canvas
+
+        labeled = io.BytesIO()
+        page = canvas.Canvas(labeled, pagesize=letter)
+        y = 750
+        for line in SAMPLE_TEXT.strip().splitlines():
+            page.drawString(72, y, line.strip())
+            y -= 18
+        page.save()
+        labeled_pdf = labeled.getvalue()
+
+        response = self.client.post(
+            "/imagen-row/extract-pdf",
+            data={
+                "patient_name": "Keep Me",
+                "patient_dob": "",
+                "subscriber_name": "",
+                "subscriber_dob": "",
+                "pms_subscriber_id": "",
+                "pms_payer": "Aetna",
+                "pdf_source": "denticon",
+                "pdf": (io.BytesIO(labeled_pdf), "Keep Me - Aetna.pdf"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["values"]["patient_name"], "Keep Me")
+        self.assertNotIn("patient_name", payload["updated"])
+        self.assertEqual(payload["values"]["patient_dob"], "01/15/2010")
+        self.assertEqual(payload["values"]["pms_payer"], "Aetna")
+
+    def test_extract_pdf_requires_a_source(self):
+        response = self.client.post(
+            "/imagen-row/extract-pdf",
+            data={
+                "patient_name": "Keep Me",
+                "pms_payer": "Aetna",
+                "pdf": (io.BytesIO(b"%PDF-1.4"), "Keep Me - Aetna.pdf"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Select a PDF source", response.get_json()["error"])
+
+    def test_metlife_mailing_address_is_the_po_box_after_the_insurance_name(self):
+        sample = (
+            "We’re here to help\n"
+            "Mail Claims to: MetLife Dental Claims, P.O. Box 981282, El Paso TX, 79998\n"
+            "1-877-638-3379\n"
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_mailing_address(sample),
+            "P.O. Box 981282, El Paso TX, 79998",
+        )
+        self.assertEqual(imagen_row_form._metlife_mailing_address("no claims line"), "")
+        pages = [
+            [
+                {"text": "Start", "x0": 737, "x1": 768, "top": 650},
+                {"text": "Date", "x0": 771, "x1": 800, "top": 650},
+                {"text": "09/13/2025", "x0": 737, "x1": 800, "top": 674},
+                {"text": "End", "x0": 737, "x1": 760, "top": 727},
+                {"text": "Date", "x0": 765, "x1": 794, "top": 727},
+                {"text": "N/A", "x0": 737, "x1": 760, "top": 751},
+                {"text": "Employer", "x0": 1010, "x1": 1068, "top": 650},
+                {"text": "/", "x0": 1074, "x1": 1080, "top": 650},
+                {"text": "Group", "x0": 1083, "x1": 1120, "top": 650},
+                {"text": "#", "x0": 1127, "x1": 1138, "top": 650},
+                {"text": "Address", "x0": 1284, "x1": 1330, "top": 650},
+                {"text": "COUNTY", "x0": 1010, "x1": 1068, "top": 674},
+                {"text": "OF", "x0": 1078, "x1": 1096, "top": 674},
+                {"text": "RENVILLE", "x0": 1102, "x1": 1160, "top": 674},
+                {"text": "500", "x0": 1284, "x1": 1308, "top": 674},
+                {"text": "5386886", "x0": 1010, "x1": 1060, "top": 696},
+                {"text": "Network", "x0": 1010, "x1": 1060, "top": 737},
+                {"text": "PDP", "x0": 1010, "x1": 1040, "top": 761},
+                {"text": "Show", "x0": 292, "x1": 333, "top": 990},
+                {"text": "Benefit", "x0": 337, "x1": 391, "top": 990},
+                {"text": "Maximums", "x0": 395, "x1": 478, "top": 990},
+                {"text": "&", "x0": 482, "x1": 494, "top": 990},
+                {"text": "Deductibles", "x0": 498, "x1": 587, "top": 990},
+                {"text": "for:", "x0": 591, "x1": 617, "top": 990},
+                {"text": "In-Network", "x0": 657, "x1": 742, "top": 990},
+                {"text": "Show", "x0": 292, "x1": 333, "top": 1018},
+                {"text": "Benefit", "x0": 337, "x1": 391, "top": 1018},
+                {"text": "&", "x0": 395, "x1": 407, "top": 1018},
+                {"text": "Coverage", "x0": 411, "x1": 470, "top": 1018},
+                {"text": "Details", "x0": 474, "x1": 520, "top": 1018},
+                {"text": "for", "x0": 524, "x1": 545, "top": 1018},
+                {"text": "provider:", "x0": 549, "x1": 610, "top": 1018},
+                {"text": "Timothy", "x0": 614, "x1": 670, "top": 1018},
+                {"text": "Shen", "x0": 674, "x1": 710, "top": 1018},
+                {"text": "Plan", "x0": 292, "x1": 355, "top": 3504},
+                {"text": "Provisions", "x0": 363, "x1": 513, "top": 3504},
+                {"text": "Benefit", "x0": 325, "x1": 389, "top": 3673},
+                {"text": "Period", "x0": 393, "x1": 450, "top": 3673},
+                {"text": "CALENDAR", "x0": 626, "x1": 717, "top": 3673},
+                {"text": "YEAR", "x0": 722, "x1": 765, "top": 3673},
+                {"text": "Start", "x0": 626, "x1": 666, "top": 3700},
+                {"text": "Date:", "x0": 671, "x1": 715, "top": 3700},
+                {"text": "01/01/2026", "x0": 720, "x1": 816, "top": 3700},
+                {"text": "End", "x0": 626, "x1": 658, "top": 3727},
+                {"text": "Date:", "x0": 662, "x1": 707, "top": 3727},
+                {"text": "12/31/2026", "x0": 712, "x1": 808, "top": 3727},
+                {"text": "Basis", "x0": 325, "x1": 370, "top": 3778},
+                {"text": "of", "x0": 376, "x1": 392, "top": 3778},
+                {"text": "payment", "x0": 398, "x1": 470, "top": 3778},
+                {"text": "This", "x0": 626, "x1": 665, "top": 3778},
+                {"text": "plan", "x0": 670, "x1": 705, "top": 3778},
+                {"text": "pays", "x0": 710, "x1": 745, "top": 3778},
+                {"text": "at", "x0": 750, "x1": 766, "top": 3778},
+                {"text": "Seat", "x0": 771, "x1": 810, "top": 3778},
+                {"text": "date", "x0": 815, "x1": 850, "top": 3778},
+                {"text": "Ortho", "x0": 325, "x1": 375, "top": 3900},
+                {"text": "payment", "x0": 382, "x1": 455, "top": 3900},
+                {"text": "method", "x0": 465, "x1": 530, "top": 3900},
+                {"text": "Monthly", "x0": 626, "x1": 695, "top": 3900},
+                {"text": "Repetitive", "x0": 700, "x1": 790, "top": 3900},
+                {"text": "Waiting", "x0": 325, "x1": 393, "top": 3829},
+                {"text": "Period", "x0": 398, "x1": 455, "top": 3829},
+                {"text": "Basic", "x0": 625, "x1": 670, "top": 3829},
+                {"text": "and", "x0": 674, "x1": 706, "top": 3829},
+                {"text": "Preventive", "x0": 711, "x1": 799, "top": 3829},
+                {"text": "Care:", "x0": 804, "x1": 847, "top": 3829},
+                {"text": "No", "x0": 852, "x1": 877, "top": 3829},
+                {"text": "waiting", "x0": 882, "x1": 944, "top": 3829},
+                {"text": "period", "x0": 949, "x1": 1006, "top": 3829},
+                {"text": "Major:", "x0": 625, "x1": 679, "top": 3856},
+                {"text": "12", "x0": 684, "x1": 706, "top": 3856},
+                {"text": "months", "x0": 711, "x1": 770, "top": 3856},
+                {"text": "Coordination", "x0": 325, "x1": 440, "top": 4087},
+                {"text": "of", "x0": 444, "x1": 462, "top": 4087},
+                {"text": "Benefits", "x0": 467, "x1": 539, "top": 4087},
+                {"text": "Rule", "x0": 544, "x1": 583, "top": 4087},
+                {"text": "Coordination", "x0": 626, "x1": 736, "top": 4087},
+                {"text": "of", "x0": 741, "x1": 758, "top": 4087},
+                {"text": "Benefits", "x0": 762, "x1": 831, "top": 4087},
+                {"text": "with", "x0": 836, "x1": 872, "top": 4087},
+                {"text": "any", "x0": 877, "x1": 908, "top": 4087},
+                {"text": "other", "x0": 912, "x1": 958, "top": 4087},
+                {"text": "dental", "x0": 963, "x1": 1017, "top": 4087},
+                {"text": "plan:", "x0": 1021, "x1": 1063, "top": 4087},
+                {"text": "Birthday", "x0": 1068, "x1": 1139, "top": 4087},
+                {"text": "rule,", "x0": 1144, "x1": 1182, "top": 4087},
+                {"text": "Regular", "x0": 1187, "x1": 1253, "top": 4087},
+                {"text": "COB", "x0": 1257, "x1": 1294, "top": 4087},
+                {"text": "Missing", "x0": 325, "x1": 393, "top": 4009},
+                {"text": "tooth", "x0": 397, "x1": 446, "top": 4009},
+                {"text": "Coverage", "x0": 450, "x1": 532, "top": 4009},
+                {"text": "Are", "x0": 626, "x1": 654, "top": 4009},
+                {"text": "plan", "x0": 659, "x1": 696, "top": 4009},
+                {"text": "benefits", "x0": 701, "x1": 769, "top": 4009},
+                {"text": "available", "x0": 774, "x1": 848, "top": 4009},
+                {"text": "for", "x0": 853, "x1": 877, "top": 4009},
+                {"text": "teeth", "x0": 882, "x1": 927, "top": 4009},
+                {"text": "lost", "x0": 931, "x1": 962, "top": 4009},
+                {"text": "prior", "x0": 967, "x1": 1008, "top": 4009},
+                {"text": "to", "x0": 1013, "x1": 1030, "top": 4009},
+                {"text": "effective", "x0": 1035, "x1": 1107, "top": 4009},
+                {"text": "date:", "x0": 1111, "x1": 1154, "top": 4009},
+                {"text": "Yes", "x0": 1159, "x1": 1187, "top": 4009},
+                {"text": "Are", "x0": 626, "x1": 654, "top": 4036},
+                {"text": "benefits", "x0": 701, "x1": 769, "top": 4036},
+                {"text": "available", "x0": 774, "x1": 848, "top": 4036},
+                {"text": "congenital", "x0": 882, "x1": 971, "top": 4036},
+                {"text": "teeth", "x0": 976, "x1": 1020, "top": 4036},
+                {"text": "lost", "x0": 1025, "x1": 1055, "top": 4036},
+                {"text": "prior", "x0": 1060, "x1": 1102, "top": 4036},
+                {"text": "effective", "x0": 1128, "x1": 1200, "top": 4036},
+                {"text": "date:", "x0": 1205, "x1": 1247, "top": 4036},
+                {"text": "No", "x0": 1252, "x1": 1280, "top": 4036},
+                {"text": "Benefit", "x0": 292, "x1": 397, "top": 1042},
+                {"text": "Maximums", "x0": 405, "x1": 566, "top": 1042},
+                {"text": "Annual", "x0": 317, "x1": 382, "top": 1138},
+                {"text": "Lifetime", "x0": 945, "x1": 1020, "top": 1138},
+                {"text": "$", "x0": 838, "x1": 848, "top": 1135},
+                {"text": "661.00", "x0": 852, "x1": 907, "top": 1135},
+                {"text": "remaining", "x0": 837, "x1": 906, "top": 1157},
+                {"text": "$", "x0": 1454, "x1": 1464, "top": 1135},
+                {"text": "1800.00", "x0": 1468, "x1": 1535, "top": 1135},
+                {"text": "remaining", "x0": 1465, "x1": 1534, "top": 1157},
+                {"text": "$", "x0": 635, "x1": 642, "top": 1210},
+                {"text": "339.00", "x0": 646, "x1": 691, "top": 1210},
+                {"text": "$", "x0": 844, "x1": 852, "top": 1210},
+                {"text": "1000.00", "x0": 855, "x1": 907, "top": 1210},
+                {"text": "total", "x0": 874, "x1": 906, "top": 1230},
+                {"text": "$", "x0": 1472, "x1": 1480, "top": 1210},
+                {"text": "2500.00", "x0": 1483, "x1": 1535, "top": 1210},
+                {"text": "total", "x0": 1502, "x1": 1534, "top": 1230},
+                {"text": "for", "x0": 317, "x1": 336, "top": 1180},
+                {"text": "Diagnostic,", "x0": 340, "x1": 413, "top": 1180},
+                {"text": "Preventive,", "x0": 417, "x1": 490, "top": 1180},
+                {"text": "Restorative,", "x0": 493, "x1": 571, "top": 1180},
+                {"text": "Category", "x0": 971, "x1": 1022, "top": 1186},
+                {"text": "Orthodontics", "x0": 971, "x1": 1070, "top": 1208},
+                {"text": "*", "x0": 296, "x1": 304, "top": 1284},
+                {"text": "The", "x0": 308, "x1": 332, "top": 1284},
+                {"text": "maximums", "x0": 336, "x1": 409, "top": 1284},
+                {"text": "Deductibles", "x0": 292, "x1": 469, "top": 1333},
+                {"text": "Annual", "x0": 292, "x1": 366, "top": 1413},
+                {"text": "Deductible", "x0": 373, "x1": 489, "top": 1413},
+                {"text": "Individual", "x0": 317, "x1": 407, "top": 1473},
+                {"text": "Family", "x0": 945, "x1": 1005, "top": 1473},
+                {"text": "$", "x0": 845, "x1": 855, "top": 1470},
+                {"text": "25.00", "x0": 859, "x1": 907, "top": 1470},
+                {"text": "remaining", "x0": 837, "x1": 906, "top": 1492},
+                {"text": "$", "x0": 1465, "x1": 1475, "top": 1470},
+                {"text": "100.00", "x0": 1479, "x1": 1535, "top": 1470},
+                {"text": "remaining", "x0": 1465, "x1": 1534, "top": 1492},
+                {"text": "$", "x0": 635, "x1": 642, "top": 1545},
+                {"text": "0.00", "x0": 646, "x1": 675, "top": 1545},
+                {"text": "$", "x0": 859, "x1": 866, "top": 1545},
+                {"text": "50.00", "x0": 870, "x1": 907, "top": 1545},
+                {"text": "total", "x0": 874, "x1": 906, "top": 1559},
+                {"text": "$", "x0": 1481, "x1": 1489, "top": 1545},
+                {"text": "150.00", "x0": 1493, "x1": 1535, "top": 1545},
+                {"text": "total", "x0": 1502, "x1": 1534, "top": 1559},
+                {"text": "This", "x0": 317, "x1": 344, "top": 1515},
+                {"text": "annual", "x0": 348, "x1": 393, "top": 1515},
+                {"text": "deductible", "x0": 397, "x1": 466, "top": 1515},
+                {"text": "must", "x0": 470, "x1": 503, "top": 1515},
+                {"text": "be", "x0": 507, "x1": 523, "top": 1515},
+                {"text": "met", "x0": 527, "x1": 553, "top": 1515},
+                {"text": "each", "x0": 557, "x1": 588, "top": 1515},
+                {"text": "plan", "x0": 317, "x1": 346, "top": 1539},
+                {"text": "year", "x0": 350, "x1": 378, "top": 1539},
+                {"text": "for", "x0": 382, "x1": 401, "top": 1539},
+                {"text": "procedures.", "x0": 405, "x1": 483, "top": 1539},
+                {"text": "This", "x0": 945, "x1": 972, "top": 1515},
+                {"text": "family", "x0": 976, "x1": 1020, "top": 1515},
+                {"text": "copy", "x0": 1024, "x1": 1054, "top": 1515},
+                {"text": "*", "x0": 292, "x1": 300, "top": 1613},
+                {"text": "No", "x0": 304, "x1": 323, "top": 1613},
+                {"text": "deductible", "x0": 327, "x1": 396, "top": 1613},
+                {"text": "applies", "x0": 400, "x1": 446, "top": 1613},
+                {"text": "Procedure", "x0": 308, "x1": 394, "top": 1783},
+                {"text": "Category", "x0": 398, "x1": 476, "top": 1783},
+                {"text": "Benefit", "x0": 942, "x1": 1001, "top": 1783},
+                {"text": "Level,", "x0": 1006, "x1": 1054, "top": 1783},
+                {"text": "In-Network", "x0": 1059, "x1": 1154, "top": 1783},
+                {"text": "Benefit", "x0": 1259, "x1": 1318, "top": 1783},
+                {"text": "Level,", "x0": 1323, "x1": 1371, "top": 1783},
+                {"text": "Out-of-Network", "x0": 1376, "x1": 1511, "top": 1783},
+                {"text": "DIAGNOSTIC", "x0": 309, "x1": 461, "top": 1859},
+                {"text": "90%", "x0": 942, "x1": 1036, "top": 1848},
+                {"text": "70%", "x0": 1259, "x1": 1353, "top": 1848},
+                {"text": "PREVENTIVE", "x0": 309, "x1": 454, "top": 1970},
+                {"text": "100%", "x0": 942, "x1": 1036, "top": 1971},
+                {"text": "80%", "x0": 1259, "x1": 1353, "top": 1971},
+                {"text": "Deductible", "x0": 942, "x1": 1028, "top": 2037},
+                {"text": "Applies", "x0": 1033, "x1": 1091, "top": 2037},
+                {"text": "No", "x0": 1104, "x1": 1126, "top": 2037},
+                {"text": "RESTORATIVE", "x0": 309, "x1": 469, "top": 2093},
+                {"text": "50%-80%", "x0": 942, "x1": 1114, "top": 2094},
+                {"text": "40%-60%", "x0": 1259, "x1": 1431, "top": 2094},
+                {"text": "50%", "x0": 942, "x1": 1020, "top": 2559},
+                {"text": "40%", "x0": 1259, "x1": 1337, "top": 2559},
+                {"text": "PROSTHODONTICS", "x0": 309, "x1": 535, "top": 2570},
+                {"text": "(Removable)", "x0": 541, "x1": 677, "top": 2570},
+                {"text": "50%", "x0": 942, "x1": 1020, "top": 2805},
+                {"text": "PROSTHODONTICS", "x0": 309, "x1": 535, "top": 2816},
+                {"text": "(Fixed)", "x0": 541, "x1": 616, "top": 2816},
+                {"text": "80%", "x0": 942, "x1": 1020, "top": 2217},
+                {"text": "60%", "x0": 1259, "x1": 1337, "top": 2217},
+                {"text": "ENDODONTICS", "x0": 309, "x1": 488, "top": 2228},
+                {"text": "80%-100%", "x0": 942, "x1": 1129, "top": 2340},
+                {"text": "40%-90%", "x0": 1259, "x1": 1446, "top": 2340},
+                {"text": "PERIODONTICS", "x0": 309, "x1": 489, "top": 2387},
+                {"text": "50%-80%", "x0": 942, "x1": 1114, "top": 2928},
+                {"text": "40%-70%", "x0": 1259, "x1": 1431, "top": 2928},
+                {"text": "ORAL", "x0": 309, "x1": 374, "top": 2939},
+                {"text": "AND", "x0": 378, "x1": 431, "top": 2939},
+                {"text": "MAXILLOFACIAL", "x0": 437, "x1": 630, "top": 2939},
+                {"text": "SURGERY", "x0": 635, "x1": 744, "top": 2939},
+                {"text": "ORTHODONTICS", "x0": 309, "x1": 490, "top": 3100},
+                {"text": "55%", "x0": 942, "x1": 1020, "top": 3100},
+                {"text": "35%", "x0": 1259, "x1": 1337, "top": 3100},
+                {"text": "Deductible", "x0": 942, "x1": 1029, "top": 3155},
+                {"text": "Applies", "x0": 1033, "x1": 1092, "top": 3155},
+                {"text": ":", "x0": 1096, "x1": 1100, "top": 3155},
+                {"text": "Yes", "x0": 1104, "x1": 1129, "top": 3155},
+                {"text": "Deductible", "x0": 1259, "x1": 1346, "top": 3155},
+                {"text": "Applies", "x0": 1350, "x1": 1409, "top": 3155},
+                {"text": ":", "x0": 1413, "x1": 1417, "top": 3155},
+                {"text": "No", "x0": 1421, "x1": 1443, "top": 3155},
+                {"text": "Search", "x0": 312, "x1": 368, "top": 5000},
+                {"text": "procedures", "x0": 374, "x1": 468, "top": 5000},
+                {"text": "by", "x0": 474, "x1": 494, "top": 5000},
+                {"text": "ADA", "x0": 499, "x1": 534, "top": 5000},
+                {"text": "codes", "x0": 540, "x1": 590, "top": 5000},
+                {"text": "D0120,D0140,D0150", "x0": 549, "x1": 760, "top": 5080},
+                {"text": "Procedure", "x0": 323, "x1": 400, "top": 5100},
+                {"text": "Benefit", "x0": 1239, "x1": 1300, "top": 5100},
+                {"text": "Patient", "x0": 1365, "x1": 1420, "top": 5100},
+                {"text": "Code", "x0": 323, "x1": 360, "top": 5124},
+                {"text": "Level", "x0": 1239, "x1": 1280, "top": 5124},
+                {"text": "Responsibility", "x0": 1365, "x1": 1480, "top": 5124},
+                {"text": "Age", "x0": 808, "x1": 838, "top": 5100},
+                {"text": "Last", "x0": 881, "x1": 914, "top": 5100},
+                {"text": "Date", "x0": 918, "x1": 955, "top": 5100},
+                {"text": "Of", "x0": 959, "x1": 978, "top": 5100},
+                {"text": "Frequency", "x0": 651, "x1": 732, "top": 5112},
+                {"text": "Deductible", "x0": 1003, "x1": 1080, "top": 5112},
+                {"text": "Limit", "x0": 736, "x1": 776, "top": 5112},
+                {"text": "Limit", "x0": 808, "x1": 848, "top": 5124},
+                {"text": "Service", "x0": 881, "x1": 940, "top": 5124},
+                {"text": "2", "x0": 651, "x1": 660, "top": 5188},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 5188},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 5188},
+                {"text": "1", "x0": 736, "x1": 746, "top": 5188},
+                {"text": "D0120", "x0": 324, "x1": 380, "top": 5200},
+                {"text": "0-99", "x0": 808, "x1": 841, "top": 5200},
+                {"text": "01/15/26", "x0": 881, "x1": 948, "top": 5200},
+                {"text": "NO", "x0": 1003, "x1": 1027, "top": 5200},
+                {"text": "100%", "x0": 1239, "x1": 1285, "top": 5200},
+                {"text": "0%", "x0": 1365, "x1": 1390, "top": 5200},
+                {"text": "CALENDAR", "x0": 651, "x1": 732, "top": 5212},
+                {"text": "YEAR", "x0": 736, "x1": 774, "top": 5212},
+                {"text": "1", "x0": 651, "x1": 660, "top": 5268},
+                {"text": "TIME", "x0": 664, "x1": 702, "top": 5268},
+                {"text": "IN", "x0": 706, "x1": 724, "top": 5268},
+                {"text": "36", "x0": 728, "x1": 746, "top": 5268},
+                {"text": "D0140*", "x0": 324, "x1": 390, "top": 5280},
+                {"text": "01/15/26", "x0": 881, "x1": 948, "top": 5280},
+                {"text": "NO", "x0": 1003, "x1": 1027, "top": 5280},
+                {"text": "80%", "x0": 1239, "x1": 1280, "top": 5280},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 5292},
+                {"text": "D0150", "x0": 324, "x1": 380, "top": 5312},
+                {"text": "01/15/26", "x0": 881, "x1": 948, "top": 5312},
+                {"text": "NO", "x0": 1003, "x1": 1027, "top": 5312},
+                {"text": "1", "x0": 651, "x1": 660, "top": 5348},
+                {"text": "TIME", "x0": 664, "x1": 702, "top": 5348},
+                {"text": "IN", "x0": 706, "x1": 724, "top": 5348},
+                {"text": "60", "x0": 728, "x1": 746, "top": 5348},
+                {"text": "D0210", "x0": 324, "x1": 380, "top": 5360},
+                {"text": "90%", "x0": 1239, "x1": 1285, "top": 5360},
+                {"text": "0%", "x0": 1365, "x1": 1390, "top": 5360},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 5372},
+                {"text": "2", "x0": 651, "x1": 660, "top": 5428},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 5428},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 5428},
+                {"text": "1", "x0": 736, "x1": 746, "top": 5428},
+                {"text": "D0330", "x0": 324, "x1": 380, "top": 5440},
+                {"text": "CALENDAR", "x0": 651, "x1": 732, "top": 5452},
+                {"text": "YEAR", "x0": 736, "x1": 774, "top": 5452},
+                {"text": "D0220", "x0": 324, "x1": 380, "top": 5520},
+                {"text": "No", "x0": 651, "x1": 672, "top": 5520},
+                {"text": "Limitations", "x0": 677, "x1": 760, "top": 5520},
+                {"text": "0-99", "x0": 808, "x1": 841, "top": 5520},
+                {"text": "70%", "x0": 1239, "x1": 1280, "top": 5520},
+                {"text": "0%", "x0": 1365, "x1": 1390, "top": 5520},
+                {"text": "1", "x0": 651, "x1": 660, "top": 5588},
+                {"text": "TIME", "x0": 664, "x1": 702, "top": 5588},
+                {"text": "IN", "x0": 706, "x1": 724, "top": 5588},
+                {"text": "1", "x0": 728, "x1": 737, "top": 5588},
+                {"text": "D0274", "x0": 324, "x1": 380, "top": 5600},
+                {"text": "0-99", "x0": 808, "x1": 841, "top": 5600},
+                {"text": "60%", "x0": 1239, "x1": 1280, "top": 5600},
+                {"text": "0%", "x0": 1365, "x1": 1390, "top": 5600},
+                {"text": "CALENDAR", "x0": 651, "x1": 732, "top": 5612},
+                {"text": "YEAR", "x0": 736, "x1": 774, "top": 5612},
+                {"text": "D1110", "x0": 324, "x1": 380, "top": 5680},
+                {"text": "0-99", "x0": 808, "x1": 841, "top": 5680},
+                {"text": "40%", "x0": 1239, "x1": 1280, "top": 5680},
+                {"text": "0%", "x0": 1365, "x1": 1390, "top": 5680},
+                {"text": "4", "x0": 651, "x1": 660, "top": 5668},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 5668},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 5668},
+                {"text": "1", "x0": 736, "x1": 746, "top": 5668},
+                {"text": "CALENDAR", "x0": 651, "x1": 732, "top": 5692},
+                {"text": "YEAR", "x0": 736, "x1": 774, "top": 5692},
+                {"text": "1", "x0": 651, "x1": 660, "top": 5748},
+                {"text": "TIME", "x0": 664, "x1": 702, "top": 5748},
+                {"text": "IN", "x0": 706, "x1": 724, "top": 5748},
+                {"text": "6", "x0": 728, "x1": 737, "top": 5748},
+                {"text": "D1120", "x0": 324, "x1": 380, "top": 5760},
+                {"text": "30%", "x0": 1239, "x1": 1280, "top": 5760},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 5772},
+                {"text": "1", "x0": 651, "x1": 660, "top": 5828},
+                {"text": "TIME", "x0": 664, "x1": 702, "top": 5828},
+                {"text": "IN", "x0": 706, "x1": 724, "top": 5828},
+                {"text": "12", "x0": 728, "x1": 746, "top": 5828},
+                {"text": "D1206", "x0": 324, "x1": 380, "top": 5840},
+                {"text": "0-19", "x0": 808, "x1": 841, "top": 5840},
+                {"text": "55%", "x0": 1239, "x1": 1280, "top": 5840},
+                {"text": "0%", "x0": 1365, "x1": 1390, "top": 5840},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 5852},
+                {"text": "D1351", "x0": 324, "x1": 380, "top": 5920},
+                {"text": "0-16", "x0": 808, "x1": 841, "top": 5920},
+                {"text": "45%", "x0": 1239, "x1": 1280, "top": 5920},
+                {"text": "0%", "x0": 1365, "x1": 1390, "top": 5920},
+                {"text": "1", "x0": 651, "x1": 660, "top": 5908},
+                {"text": "TIME", "x0": 664, "x1": 702, "top": 5908},
+                {"text": "IN", "x0": 706, "x1": 724, "top": 5908},
+                {"text": "3", "x0": 728, "x1": 737, "top": 5908},
+                {"text": "CALENDAR", "x0": 742, "x1": 800, "top": 5908},
+                {"text": "YEARS,", "x0": 651, "x1": 703, "top": 5932},
+                {"text": "PERMANENT", "x0": 707, "x1": 790, "top": 5932},
+                {"text": "MOLARS", "x0": 651, "x1": 716, "top": 5944},
+                {"text": "ONLY,", "x0": 721, "x1": 766, "top": 5944},
+                {"text": "EXCLUDING", "x0": 651, "x1": 740, "top": 5952},
+                {"text": "WISDOM", "x0": 745, "x1": 800, "top": 5952},
+                {"text": "TEETH", "x0": 651, "x1": 700, "top": 5956},
+                {"text": "D2391", "x0": 324, "x1": 380, "top": 6040},
+                {"text": "35%", "x0": 1239, "x1": 1280, "top": 6040},
+                {"text": "0%", "x0": 1365, "x1": 1390, "top": 6040},
+                {"text": "2", "x0": 651, "x1": 660, "top": 6028},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 6028},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 6028},
+                {"text": "24", "x0": 736, "x1": 754, "top": 6028},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 6052},
+                {"text": "D3310", "x0": 324, "x1": 380, "top": 6160},
+                {"text": "0-99", "x0": 808, "x1": 841, "top": 6160},
+                {"text": "65%", "x0": 1239, "x1": 1280, "top": 6160},
+                {"text": "20%", "x0": 1365, "x1": 1390, "top": 6160},
+                {"text": "1", "x0": 651, "x1": 660, "top": 6148},
+                {"text": "TIME", "x0": 664, "x1": 702, "top": 6148},
+                {"text": "IN", "x0": 706, "x1": 724, "top": 6148},
+                {"text": "48", "x0": 728, "x1": 746, "top": 6148},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 6172},
+                {"text": "D7140", "x0": 324, "x1": 380, "top": 6280},
+                {"text": "25%", "x0": 1239, "x1": 1280, "top": 6280},
+                {"text": "15%", "x0": 1365, "x1": 1390, "top": 6280},
+                {"text": "2", "x0": 651, "x1": 660, "top": 6268},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 6268},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 6268},
+                {"text": "12", "x0": 736, "x1": 754, "top": 6268},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 6292},
+                {"text": "D7210", "x0": 324, "x1": 380, "top": 6400},
+                {"text": "75%", "x0": 1239, "x1": 1280, "top": 6400},
+                {"text": "5%", "x0": 1365, "x1": 1390, "top": 6400},
+                {"text": "3", "x0": 651, "x1": 660, "top": 6388},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 6388},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 6388},
+                {"text": "12", "x0": 736, "x1": 754, "top": 6388},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 6412},
+                {"text": "D7953", "x0": 324, "x1": 380, "top": 6520},
+                {"text": "85%", "x0": 1239, "x1": 1280, "top": 6520},
+                {"text": "10%", "x0": 1365, "x1": 1390, "top": 6520},
+                {"text": "1", "x0": 651, "x1": 660, "top": 6508},
+                {"text": "TIME", "x0": 664, "x1": 702, "top": 6508},
+                {"text": "IN", "x0": 706, "x1": 724, "top": 6508},
+                {"text": "84", "x0": 728, "x1": 746, "top": 6508},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 6532},
+                {"text": "D4910", "x0": 324, "x1": 380, "top": 6640},
+                {"text": "95%", "x0": 1239, "x1": 1280, "top": 6640},
+                {"text": "12%", "x0": 1365, "x1": 1390, "top": 6640},
+                {"text": "2", "x0": 651, "x1": 660, "top": 6628},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 6628},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 6628},
+                {"text": "3", "x0": 736, "x1": 746, "top": 6628},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 6652},
+                {"text": "D4341", "x0": 324, "x1": 380, "top": 6760},
+                {"text": "88%", "x0": 1239, "x1": 1280, "top": 6760},
+                {"text": "18%", "x0": 1365, "x1": 1390, "top": 6760},
+                {"text": "5", "x0": 651, "x1": 660, "top": 6748},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 6748},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 6748},
+                {"text": "12", "x0": 736, "x1": 754, "top": 6748},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 6772},
+                {"text": "D4381", "x0": 324, "x1": 380, "top": 6880},
+                {"text": "77%", "x0": 1239, "x1": 1280, "top": 6880},
+                {"text": "22%", "x0": 1365, "x1": 1390, "top": 6880},
+                {"text": "6", "x0": 651, "x1": 660, "top": 6868},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 6868},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 6868},
+                {"text": "12", "x0": 736, "x1": 754, "top": 6868},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 6892},
+                {"text": "D4355", "x0": 324, "x1": 380, "top": 7000},
+                {"text": "62%", "x0": 1239, "x1": 1280, "top": 7000},
+                {"text": "14%", "x0": 1365, "x1": 1390, "top": 7000},
+                {"text": "4", "x0": 651, "x1": 660, "top": 6988},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 6988},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 6988},
+                {"text": "36", "x0": 736, "x1": 754, "top": 6988},
+                {"text": "MONTHS", "x0": 651, "x1": 719, "top": 7012},
+                {"text": "D2740", "x0": 324, "x1": 380, "top": 7120},
+                {"text": "42%", "x0": 1239, "x1": 1280, "top": 7120},
+                {"text": "8%", "x0": 1365, "x1": 1390, "top": 7120},
+                {"text": "1", "x0": 651, "x1": 660, "top": 7108},
+                {"text": "TIME", "x0": 664, "x1": 710, "top": 7108},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 7108},
+                {"text": "10", "x0": 736, "x1": 754, "top": 7108},
+                {"text": "YEARS", "x0": 651, "x1": 710, "top": 7132},
+                {"text": "D2950", "x0": 324, "x1": 380, "top": 7240},
+                {"text": "33%", "x0": 1239, "x1": 1280, "top": 7240},
+                {"text": "17%", "x0": 1365, "x1": 1390, "top": 7240},
+                {"text": "2", "x0": 651, "x1": 660, "top": 7228},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 7228},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 7228},
+                {"text": "10", "x0": 736, "x1": 754, "top": 7228},
+                {"text": "YEARS", "x0": 651, "x1": 710, "top": 7252},
+                {"text": "D5110", "x0": 324, "x1": 380, "top": 7360},
+                {"text": "28%", "x0": 1239, "x1": 1280, "top": 7360},
+                {"text": "9%", "x0": 1365, "x1": 1390, "top": 7360},
+                {"text": "1", "x0": 651, "x1": 660, "top": 7348},
+                {"text": "TIME", "x0": 664, "x1": 710, "top": 7348},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 7348},
+                {"text": "8", "x0": 736, "x1": 754, "top": 7348},
+                {"text": "YEARS", "x0": 651, "x1": 710, "top": 7372},
+                {"text": "D6010", "x0": 324, "x1": 380, "top": 7480},
+                {"text": "48%", "x0": 1239, "x1": 1280, "top": 7480},
+                {"text": "11%", "x0": 1365, "x1": 1390, "top": 7480},
+                {"text": "3", "x0": 651, "x1": 660, "top": 7468},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 7468},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 7468},
+                {"text": "8", "x0": 736, "x1": 754, "top": 7468},
+                {"text": "YEARS", "x0": 651, "x1": 710, "top": 7492},
+                {"text": "D6057", "x0": 324, "x1": 380, "top": 7600},
+                {"text": "36%", "x0": 1239, "x1": 1280, "top": 7600},
+                {"text": "7%", "x0": 1365, "x1": 1390, "top": 7600},
+                {"text": "4", "x0": 651, "x1": 660, "top": 7588},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 7588},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 7588},
+                {"text": "8", "x0": 736, "x1": 754, "top": 7588},
+                {"text": "YEARS", "x0": 651, "x1": 710, "top": 7612},
+                {"text": "D6058", "x0": 324, "x1": 380, "top": 7720},
+                {"text": "52%", "x0": 1239, "x1": 1280, "top": 7720},
+                {"text": "13%", "x0": 1365, "x1": 1390, "top": 7720},
+                {"text": "5", "x0": 651, "x1": 660, "top": 7708},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 7708},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 7708},
+                {"text": "8", "x0": 736, "x1": 754, "top": 7708},
+                {"text": "YEARS", "x0": 651, "x1": 710, "top": 7732},
+                {"text": "D9110", "x0": 324, "x1": 380, "top": 7840},
+                {"text": "44%", "x0": 1239, "x1": 1280, "top": 7840},
+                {"text": "19%", "x0": 1365, "x1": 1390, "top": 7840},
+                {"text": "6", "x0": 651, "x1": 660, "top": 7828},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 7828},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 7828},
+                {"text": "8", "x0": 736, "x1": 754, "top": 7828},
+                {"text": "YEARS", "x0": 651, "x1": 710, "top": 7852},
+                {"text": "D9223", "x0": 324, "x1": 380, "top": 7960},
+                {"text": "58%", "x0": 1239, "x1": 1280, "top": 7960},
+                {"text": "21%", "x0": 1365, "x1": 1390, "top": 7960},
+                {"text": "7", "x0": 651, "x1": 660, "top": 7948},
+                {"text": "TIMES", "x0": 664, "x1": 710, "top": 7948},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 7948},
+                {"text": "8", "x0": 736, "x1": 754, "top": 7948},
+                {"text": "YEARS", "x0": 651, "x1": 710, "top": 7972},
+                {"text": "D9230", "x0": 324, "x1": 380, "top": 8080},
+                {"text": "64%", "x0": 1239, "x1": 1280, "top": 8080},
+                {"text": "23%", "x0": 1365, "x1": 1390, "top": 8080},
+                {"text": "*NOT", "x0": 651, "x1": 690, "top": 8068},
+                {"text": "COVERED", "x0": 697, "x1": 770, "top": 8092},
+                {"text": "D9944", "x0": 324, "x1": 380, "top": 8120},
+                {"text": "72%", "x0": 1239, "x1": 1280, "top": 8120},
+                {"text": "27%", "x0": 1365, "x1": 1390, "top": 8120},
+                {"text": "1", "x0": 651, "x1": 660, "top": 8108},
+                {"text": "TIME", "x0": 664, "x1": 710, "top": 8108},
+                {"text": "IN", "x0": 715, "x1": 732, "top": 8108},
+                {"text": "4", "x0": 736, "x1": 754, "top": 8108},
+                {"text": "YEARS", "x0": 651, "x1": 710, "top": 8132},
+                {"text": "PERIODONTAL", "x0": 317, "x1": 470, "top": 8200},
+                {"text": "SCALING/", "x0": 492, "x1": 580, "top": 8200},
+                {"text": "ROOT", "x0": 617, "x1": 670, "top": 8200},
+                {"text": "IN-NETWORK", "x0": 740, "x1": 860, "top": 8200},
+                {"text": "PLANING", "x0": 317, "x1": 400, "top": 8236},
+                {"text": "Frequency", "x0": 317, "x1": 390, "top": 8300},
+                {"text": "Limit:", "x0": 403, "x1": 445, "top": 8300},
+                {"text": "2", "x0": 451, "x1": 465, "top": 8300},
+                {"text": "QUADS", "x0": 470, "x1": 530, "top": 8300},
+                {"text": "Deductible", "x0": 908, "x1": 990, "top": 8300},
+                {"text": "YES", "x0": 1039, "x1": 1070, "top": 8300},
+                {"text": "PERIODONTAL", "x0": 317, "x1": 470, "top": 8400},
+                {"text": "MAINTENANCE", "x0": 492, "x1": 640, "top": 8400},
+                {"text": "IN-NETWORK", "x0": 740, "x1": 860, "top": 8400},
+                {"text": "Frequency", "x0": 317, "x1": 390, "top": 8480},
+                {"text": "Limit:", "x0": 403, "x1": 445, "top": 8480},
+                {"text": "9", "x0": 451, "x1": 465, "top": 8480},
+                {"text": "TIMES", "x0": 470, "x1": 530, "top": 8480},
+                {"text": "Alternate", "x0": 325, "x1": 412, "top": 4138},
+                {"text": "Benefits", "x0": 416, "x1": 500, "top": 4138},
+                {"text": "This", "x0": 625, "x1": 660, "top": 4138},
+                {"text": "plan", "x0": 665, "x1": 700, "top": 4138},
+                {"text": "provides", "x0": 706, "x1": 770, "top": 4138},
+                {"text": "composite", "x0": 1174, "x1": 1260, "top": 4138},
+                {"text": "fillings", "x0": 1267, "x1": 1320, "top": 4138},
+                {"text": "performed", "x0": 1328, "x1": 1410, "top": 4138},
+                {"text": "on", "x0": 1423, "x1": 1445, "top": 4138},
+                {"text": "molar", "x0": 1450, "x1": 1490, "top": 4138},
+                {"text": "teeth:", "x0": 625, "x1": 670, "top": 4165},
+                {"text": "No", "x0": 679, "x1": 705, "top": 4165},
+                {"text": "This", "x0": 625, "x1": 660, "top": 4192},
+                {"text": "plan", "x0": 665, "x1": 700, "top": 4192},
+                {"text": "provides", "x0": 706, "x1": 770, "top": 4192},
+                {"text": "porcelain", "x0": 1195, "x1": 1270, "top": 4192},
+                {"text": "teeth:", "x0": 625, "x1": 670, "top": 4219},
+                {"text": "Yes", "x0": 679, "x1": 710, "top": 4219},
+                {"text": "This", "x0": 625, "x1": 660, "top": 4246},
+                {"text": "plan", "x0": 665, "x1": 700, "top": 4246},
+                {"text": "provides", "x0": 706, "x1": 770, "top": 4246},
+                {"text": "crowns", "x0": 1365, "x1": 1425, "top": 4246},
+                {"text": "bicuspid", "x0": 1456, "x1": 1520, "top": 4246},
+                {"text": "teeth:", "x0": 625, "x1": 670, "top": 4273},
+                {"text": "No", "x0": 680, "x1": 705, "top": 4273},
+                {"text": "Cleanings", "x0": 325, "x1": 410, "top": 4636},
+                {"text": "and", "x0": 416, "x1": 448, "top": 4636},
+                {"text": "Periodontal", "x0": 454, "x1": 560, "top": 4636},
+                {"text": "This", "x0": 625, "x1": 660, "top": 4636},
+                {"text": "plan", "x0": 665, "x1": 700, "top": 4636},
+                {"text": "combines", "x0": 706, "x1": 780, "top": 4636},
+                {"text": "the", "x0": 793, "x1": 820, "top": 4636},
+                {"text": "frequency", "x0": 825, "x1": 910, "top": 4636},
+                {"text": "limitation", "x0": 915, "x1": 995, "top": 4636},
+                {"text": "for", "x0": 1000, "x1": 1024, "top": 4636},
+                {"text": "cleanings", "x0": 1029, "x1": 1108, "top": 4636},
+                {"text": "and", "x0": 1114, "x1": 1146, "top": 4636},
+                {"text": "periodontal", "x0": 1151, "x1": 1248, "top": 4636},
+                {"text": "maintenance", "x0": 1254, "x1": 1360, "top": 4636},
+                {"text": "visits.", "x0": 1369, "x1": 1416, "top": 4636},
+                {"text": "The", "x0": 1421, "x1": 1450, "top": 4636},
+                {"text": "Maintenance", "x0": 325, "x1": 430, "top": 4663},
+                {"text": "combined", "x0": 625, "x1": 710, "top": 4663},
+                {"text": "limit", "x0": 715, "x1": 752, "top": 4663},
+                {"text": "is", "x0": 757, "x1": 770, "top": 4663},
+                {"text": "4", "x0": 774, "x1": 786, "top": 4663},
+                {"text": "EXTRA", "x0": 625, "x1": 680, "top": 4720},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._metlife_employer_group(pages),
+            ("COUNTY OF RENVILLE", "5386886"),
+        )
+        self.assertEqual(imagen_row_form._metlife_start_date(pages), "09/13/2025")
+        self.assertEqual(
+            imagen_row_form._metlife_provider_network_status(pages),
+            "In-Network",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_benefit_period_year(pages),
+            "01/01 - 12/31",
+        )
+        self.assertEqual(imagen_row_form._metlife_missing_tooth_clause(pages), "No")
+        self.assertEqual(
+            imagen_row_form._metlife_missing_tooth_clause(
+                [
+                    [
+                        {"text": "Plan", "x0": 292, "x1": 355, "top": 3504},
+                        {"text": "Provisions", "x0": 363, "x1": 513, "top": 3504},
+                        {"text": "Are", "x0": 626, "x1": 654, "top": 4009},
+                        {"text": "benefits", "x0": 701, "x1": 769, "top": 4009},
+                        {"text": "available", "x0": 774, "x1": 848, "top": 4009},
+                        {"text": "teeth", "x0": 882, "x1": 927, "top": 4009},
+                        {"text": "lost", "x0": 931, "x1": 962, "top": 4009},
+                        {"text": "prior", "x0": 967, "x1": 1008, "top": 4009},
+                        {"text": "effective", "x0": 1035, "x1": 1107, "top": 4009},
+                        {"text": "date:", "x0": 1111, "x1": 1154, "top": 4009},
+                        {"text": "No", "x0": 1159, "x1": 1187, "top": 4009},
+                    ]
+                ]
+            ),
+            "Yes",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_waiting_periods(pages),
+            "No waiting period",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_paid_at_prep_or_seat(pages),
+            "This plan pays at Seat date",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_coordination_of_benefits(pages),
+            "Standard",
+        )
+        self.assertEqual(imagen_row_form._metlife_fillings_downgrade(pages), "No")
+        self.assertEqual(imagen_row_form._metlife_crowns_downgrade(pages), "No")
+        self.assertEqual(
+            imagen_row_form._metlife_d4910_combined(pages),
+            "This plan combines the frequency limitation for cleanings and "
+            "periodontal maintenance visits. The combined limit is 4",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_fillings_downgrade(
+                [
+                    [
+                        {"text": "Plan", "x0": 292, "x1": 355, "top": 3504},
+                        {"text": "Provisions", "x0": 363, "x1": 513, "top": 3504},
+                        {"text": "Alternate", "x0": 325, "x1": 412, "top": 4138},
+                        {"text": "Benefits", "x0": 416, "x1": 500, "top": 4138},
+                        {"text": "composite", "x0": 1174, "x1": 1260, "top": 4138},
+                        {"text": "fillings", "x0": 1267, "x1": 1320, "top": 4138},
+                        {"text": "teeth:", "x0": 625, "x1": 670, "top": 4165},
+                        {"text": "Yes", "x0": 679, "x1": 710, "top": 4165},
+                    ]
+                ]
+            ),
+            "Yes",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_crowns_downgrade(
+                [
+                    [
+                        {"text": "Plan", "x0": 292, "x1": 355, "top": 3504},
+                        {"text": "Provisions", "x0": 363, "x1": 513, "top": 3504},
+                        {"text": "Alternate", "x0": 325, "x1": 412, "top": 4138},
+                        {"text": "Benefits", "x0": 416, "x1": 500, "top": 4138},
+                        {"text": "porcelain", "x0": 1195, "x1": 1270, "top": 4192},
+                        {"text": "teeth:", "x0": 625, "x1": 670, "top": 4219},
+                        {"text": "Yes", "x0": 679, "x1": 710, "top": 4219},
+                        {"text": "crowns", "x0": 1365, "x1": 1425, "top": 4246},
+                        {"text": "bicuspid", "x0": 1456, "x1": 1520, "top": 4246},
+                        {"text": "teeth:", "x0": 625, "x1": 670, "top": 4273},
+                        {"text": "Yes", "x0": 680, "x1": 710, "top": 4273},
+                    ]
+                ]
+            ),
+            "Yes",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_coordination_of_benefits(
+                [
+                    [
+                        {"text": "Plan", "x0": 292, "x1": 355, "top": 3504},
+                        {"text": "Provisions", "x0": 363, "x1": 513, "top": 3504},
+                        {"text": "Coordination", "x0": 325, "x1": 440, "top": 4087},
+                        {"text": "of", "x0": 444, "x1": 462, "top": 4087},
+                        {"text": "Benefits", "x0": 467, "x1": 539, "top": 4087},
+                        {"text": "Rule", "x0": 544, "x1": 583, "top": 4087},
+                        {"text": "Coordination", "x0": 626, "x1": 736, "top": 4087},
+                        {"text": "of", "x0": 741, "x1": 758, "top": 4087},
+                        {"text": "Benefits", "x0": 762, "x1": 831, "top": 4087},
+                        {"text": "with", "x0": 836, "x1": 872, "top": 4087},
+                        {"text": "any", "x0": 877, "x1": 908, "top": 4087},
+                        {"text": "other", "x0": 912, "x1": 958, "top": 4087},
+                        {"text": "dental", "x0": 963, "x1": 1017, "top": 4087},
+                        {"text": "plan:", "x0": 1021, "x1": 1063, "top": 4087},
+                        {"text": "non", "x0": 1068, "x1": 1100, "top": 4087},
+                        {"text": "dup", "x0": 1105, "x1": 1136, "top": 4087},
+                    ]
+                ]
+            ),
+            "non dup",
+        )
+        self.assertEqual(imagen_row_form._metlife_periodic_exams(pages), "100%")
+        self.assertEqual(
+            imagen_row_form._metlife_periodic_exams_limitations(pages),
+            "2 TIMES IN 1 CALENDAR YEAR",
+        )
+        self.assertEqual(imagen_row_form._metlife_limited_exams(pages), "80%")
+        self.assertEqual(
+            imagen_row_form._metlife_limited_exams_limitations(pages),
+            "1 TIME IN 36 MONTHS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_exam_history(pages),
+            "Last DOS 01/15/26",
+        )
+        different_dates = [
+            [
+                {"text": "Search", "x0": 312, "x1": 368, "top": 5000},
+                {"text": "procedures", "x0": 374, "x1": 468, "top": 5000},
+                {"text": "by", "x0": 474, "x1": 494, "top": 5000},
+                {"text": "ADA", "x0": 499, "x1": 534, "top": 5000},
+                {"text": "codes", "x0": 540, "x1": 590, "top": 5000},
+                {"text": "Procedure", "x0": 323, "x1": 400, "top": 5100},
+                {"text": "Last", "x0": 881, "x1": 914, "top": 5100},
+                {"text": "Code", "x0": 323, "x1": 360, "top": 5124},
+                {"text": "Service", "x0": 881, "x1": 940, "top": 5124},
+                {"text": "Deductible", "x0": 1003, "x1": 1080, "top": 5112},
+                {"text": "D0120", "x0": 324, "x1": 380, "top": 5200},
+                {"text": "01/01/26", "x0": 881, "x1": 948, "top": 5200},
+                {"text": "D0140*", "x0": 324, "x1": 390, "top": 5280},
+                {"text": "02/02/26", "x0": 881, "x1": 948, "top": 5280},
+                {"text": "D0150", "x0": 324, "x1": 380, "top": 5360},
+                {"text": "03/03/26", "x0": 881, "x1": 948, "top": 5360},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._metlife_exam_history(different_dates),
+            "Last DOS D0120 01/01/26, Last DOS D0140* 02/02/26, Last DOS D0150 03/03/26",
+        )
+        no_history = [
+            [
+                {"text": "Search", "x0": 312, "x1": 368, "top": 5000},
+                {"text": "procedures", "x0": 374, "x1": 468, "top": 5000},
+                {"text": "by", "x0": 474, "x1": 494, "top": 5000},
+                {"text": "ADA", "x0": 499, "x1": 534, "top": 5000},
+                {"text": "codes", "x0": 540, "x1": 590, "top": 5000},
+                {"text": "Procedure", "x0": 323, "x1": 400, "top": 5100},
+                {"text": "Last", "x0": 881, "x1": 914, "top": 5100},
+                {"text": "Code", "x0": 323, "x1": 360, "top": 5124},
+                {"text": "Service", "x0": 881, "x1": 940, "top": 5124},
+                {"text": "D0120", "x0": 324, "x1": 380, "top": 5200},
+                {"text": "-", "x0": 881, "x1": 890, "top": 5200},
+                {"text": "D0140*", "x0": 324, "x1": 390, "top": 5280},
+                {"text": "-", "x0": 881, "x1": 890, "top": 5280},
+                {"text": "D0150", "x0": 324, "x1": 380, "top": 5360},
+                {"text": "-", "x0": 881, "x1": 890, "top": 5360},
+            ]
+        ]
+        self.assertEqual(imagen_row_form._metlife_exam_history(no_history), "No History")
+        prophy_header = [
+            {"text": "Search", "x0": 312, "x1": 368, "top": 5000},
+            {"text": "procedures", "x0": 374, "x1": 468, "top": 5000},
+            {"text": "by", "x0": 474, "x1": 494, "top": 5000},
+            {"text": "ADA", "x0": 499, "x1": 534, "top": 5000},
+            {"text": "codes", "x0": 540, "x1": 590, "top": 5000},
+            {"text": "Procedure", "x0": 323, "x1": 400, "top": 5100},
+            {"text": "Last", "x0": 881, "x1": 914, "top": 5100},
+            {"text": "Code", "x0": 323, "x1": 360, "top": 5124},
+            {"text": "Service", "x0": 881, "x1": 940, "top": 5124},
+            {"text": "Deductible", "x0": 1003, "x1": 1080, "top": 5112},
+        ]
+        self.assertEqual(
+            imagen_row_form._metlife_prophy_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D1110", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "04/06/26", "x0": 881, "x1": 948, "top": 5200},
+                        {"text": "NO", "x0": 1003, "x1": 1027, "top": 5200},
+                        {"text": "D1120", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "04/06/26", "x0": 881, "x1": 948, "top": 5280},
+                        {"text": "NO", "x0": 1003, "x1": 1027, "top": 5280},
+                    ]
+                ]
+            ),
+            "Last DOS 04/06/26",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_prophy_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D1110", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "04/06/26", "x0": 881, "x1": 948, "top": 5200},
+                        {"text": "D1120", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "05/05/26", "x0": 881, "x1": 948, "top": 5280},
+                    ]
+                ]
+            ),
+            "Last DOS D1110 04/06/26, Last DOS D1120 05/05/26",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_prophy_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D1110", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "-", "x0": 881, "x1": 890, "top": 5200},
+                        {"text": "D1120", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "-", "x0": 881, "x1": 890, "top": 5280},
+                    ]
+                ]
+            ),
+            "No Prophy",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_bitewings_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D0274", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "04/06/26", "x0": 881, "x1": 948, "top": 5200},
+                        {"text": "NO", "x0": 1003, "x1": 1027, "top": 5200},
+                        {"text": "D0272", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "04/06/26", "x0": 881, "x1": 948, "top": 5280},
+                        {"text": "NO", "x0": 1003, "x1": 1027, "top": 5280},
+                    ]
+                ]
+            ),
+            "Last DOS 04/06/26",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_bitewings_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D0274", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "04/06/26", "x0": 881, "x1": 948, "top": 5200},
+                        {"text": "D0272", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "06/06/26", "x0": 881, "x1": 948, "top": 5280},
+                    ]
+                ]
+            ),
+            "Last DOS D0274 04/06/26, Last DOS D0272 06/06/26",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_bitewings_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D0274", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "-", "x0": 881, "x1": 890, "top": 5200},
+                        {"text": "D0272", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "-", "x0": 881, "x1": 890, "top": 5280},
+                    ]
+                ]
+            ),
+            "No Bitewings",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_fluoride_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D1206", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "07/07/26", "x0": 881, "x1": 948, "top": 5200},
+                        {"text": "D1208", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "07/07/26", "x0": 881, "x1": 948, "top": 5280},
+                    ]
+                ]
+            ),
+            "Last DOS 07/07/26",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_fluoride_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D1206", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "07/07/26", "x0": 881, "x1": 948, "top": 5200},
+                        {"text": "D1208", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "08/08/26", "x0": 881, "x1": 948, "top": 5280},
+                    ]
+                ]
+            ),
+            "Last DOS D1206 07/07/26, Last DOS D1208 08/08/26",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_fluoride_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D1206", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "-", "x0": 881, "x1": 890, "top": 5200},
+                        {"text": "D1208", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "-", "x0": 881, "x1": 890, "top": 5280},
+                    ]
+                ]
+            ),
+            "No Fluoride",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_pano_fmx_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D0210", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "09/09/26", "x0": 881, "x1": 948, "top": 5200},
+                        {"text": "D0330", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "09/09/26", "x0": 881, "x1": 948, "top": 5280},
+                    ]
+                ]
+            ),
+            "Last DOS 09/09/26",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_pano_fmx_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D0210", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "09/09/26", "x0": 881, "x1": 948, "top": 5200},
+                        {"text": "D0330", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "10/10/26", "x0": 881, "x1": 948, "top": 5280},
+                    ]
+                ]
+            ),
+            "Last DOS D0210 09/09/26, Last DOS D0330 10/10/26",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_pano_fmx_history(
+                [
+                    prophy_header
+                    + [
+                        {"text": "D0210", "x0": 324, "x1": 380, "top": 5200},
+                        {"text": "-", "x0": 881, "x1": 890, "top": 5200},
+                        {"text": "D0330", "x0": 324, "x1": 380, "top": 5280},
+                        {"text": "-", "x0": 881, "x1": 890, "top": 5280},
+                    ]
+                ]
+            ),
+            "No Pano / FMX",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_fmx_pano_limitations(pages),
+            "1 TIME IN 60 MONTHS",
+        )
+        self.assertEqual(imagen_row_form._metlife_fmx_pano_frequency(pages), "90%")
+        self.assertEqual(imagen_row_form._metlife_fmx_pano_shared_freq(pages), "No")
+        self.assertEqual(
+            imagen_row_form._metlife_fmx_pano_shared_freq(
+                [
+                    [
+                        {"text": "Search", "x0": 312, "x1": 368, "top": 5000},
+                        {"text": "procedures", "x0": 374, "x1": 468, "top": 5000},
+                        {"text": "by", "x0": 474, "x1": 494, "top": 5000},
+                        {"text": "ADA", "x0": 499, "x1": 534, "top": 5000},
+                        {"text": "codes", "x0": 540, "x1": 590, "top": 5000},
+                        {"text": "Procedure", "x0": 323, "x1": 400, "top": 5100},
+                        {"text": "Age", "x0": 808, "x1": 838, "top": 5100},
+                        {"text": "Frequency", "x0": 651, "x1": 732, "top": 5112},
+                        {"text": "Limit", "x0": 736, "x1": 776, "top": 5112},
+                        {"text": "Code", "x0": 323, "x1": 360, "top": 5124},
+                        {"text": "1", "x0": 651, "x1": 660, "top": 5348},
+                        {"text": "TIME", "x0": 664, "x1": 702, "top": 5348},
+                        {"text": "IN", "x0": 706, "x1": 724, "top": 5348},
+                        {"text": "36", "x0": 728, "x1": 746, "top": 5348},
+                        {"text": "D0210", "x0": 324, "x1": 380, "top": 5360},
+                        {"text": "MONTHS", "x0": 651, "x1": 719, "top": 5372},
+                        {"text": "1", "x0": 651, "x1": 660, "top": 5428},
+                        {"text": "TIME", "x0": 664, "x1": 702, "top": 5428},
+                        {"text": "IN", "x0": 706, "x1": 724, "top": 5428},
+                        {"text": "36", "x0": 728, "x1": 746, "top": 5428},
+                        {"text": "D0330", "x0": 324, "x1": 380, "top": 5440},
+                        {"text": "MONTHS", "x0": 651, "x1": 719, "top": 5452},
+                    ]
+                ]
+            ),
+            "Yes",
+        )
+        self.assertEqual(imagen_row_form._metlife_pas_d0220(pages), "70%")
+        self.assertEqual(
+            imagen_row_form._metlife_pas_d0220_limitations(pages),
+            "No Limitations",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_bitewings_limitations(pages),
+            "1 TIME IN 1 CALENDAR YEAR",
+        )
+        self.assertEqual(imagen_row_form._metlife_bitewings(pages), "60%")
+        self.assertEqual(imagen_row_form._metlife_prophy(pages), "40%")
+        self.assertEqual(
+            imagen_row_form._metlife_prophy_limitations(pages),
+            "4 TIMES IN 1 CALENDAR YEAR",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_fluoride_limitations(pages),
+            "1 TIME IN 12 MONTHS",
+        )
+        self.assertEqual(imagen_row_form._metlife_fluoride(pages), "55%")
+        self.assertEqual(imagen_row_form._metlife_fluoride_age_limit(pages), "0-19")
+        self.assertEqual(imagen_row_form._metlife_sealants(pages), "45%")
+        self.assertEqual(
+            imagen_row_form._metlife_sealants_limitations(pages),
+            "1 TIME IN 3 CALENDAR YEARS",
+        )
+        self.assertEqual(imagen_row_form._metlife_sealants_age_limit(pages), "0-16")
+        self.assertEqual(
+            imagen_row_form._metlife_perm_molars_only(pages),
+            "PERMANENT MOLARS ONLY, EXCLUDING WISDOM TEETH",
+        )
+        self.assertEqual(imagen_row_form._metlife_posterior_composite(pages), "35%")
+        self.assertEqual(
+            imagen_row_form._metlife_posterior_composite_limitations(pages),
+            "2 TIMES IN 24 MONTHS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_endo_d3310_limitations(pages),
+            "1 TIME IN 48 MONTHS",
+        )
+        self.assertEqual(imagen_row_form._metlife_endo_d3310(pages), "65%")
+        self.assertEqual(imagen_row_form._metlife_simple_extraction(pages), "25%")
+        self.assertEqual(
+            imagen_row_form._metlife_simple_extraction_limitations(pages),
+            "2 TIMES IN 12 MONTHS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_surgical_extraction_limitations(pages),
+            "3 TIMES IN 12 MONTHS",
+        )
+        self.assertEqual(imagen_row_form._metlife_surgical_extraction(pages), "75%")
+        self.assertEqual(imagen_row_form._metlife_bone_graft(pages), "85%")
+        self.assertEqual(
+            imagen_row_form._metlife_bone_graft_limitations(pages),
+            "1 TIME IN 84 MONTHS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_perio_maint_limitations(pages),
+            "2 TIMES IN 3 MONTHS",
+        )
+        self.assertEqual(imagen_row_form._metlife_perio_maint(pages), "95%")
+        self.assertEqual(imagen_row_form._metlife_srp(pages), "88%")
+        self.assertEqual(
+            imagen_row_form._metlife_srp_limitations(pages),
+            "5 TIMES IN 12 MONTHS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_arestin_limitations(pages),
+            "6 TIMES IN 12 MONTHS",
+        )
+        self.assertEqual(imagen_row_form._metlife_arestin(pages), "77%")
+        self.assertEqual(imagen_row_form._metlife_fmd(pages), "62%")
+        self.assertEqual(
+            imagen_row_form._metlife_fmd_limitations(pages),
+            "4 TIMES IN 36 MONTHS",
+        )
+        self.assertEqual(imagen_row_form._metlife_crown(pages), "42%")
+        self.assertEqual(
+            imagen_row_form._metlife_crown_limitations(pages),
+            "1 TIME IN 10 YEARS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_buildup_limitations(pages),
+            "2 TIMES IN 10 YEARS",
+        )
+        self.assertEqual(imagen_row_form._metlife_buildup(pages), "33%")
+        self.assertEqual(imagen_row_form._metlife_denture(pages), "28%")
+        self.assertEqual(
+            imagen_row_form._metlife_denture_limitations(pages),
+            "1 TIME IN 8 YEARS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_implant_limitations(pages),
+            "3 TIMES IN 8 YEARS",
+        )
+        self.assertEqual(imagen_row_form._metlife_implant(pages), "48%")
+        self.assertEqual(imagen_row_form._metlife_abutment(pages), "36%")
+        self.assertEqual(
+            imagen_row_form._metlife_abutment_limitations(pages),
+            "4 TIMES IN 8 YEARS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_implant_crown_limitations(pages),
+            "5 TIMES IN 8 YEARS",
+        )
+        self.assertEqual(imagen_row_form._metlife_implant_crown(pages), "52%")
+        self.assertEqual(imagen_row_form._metlife_palliative(pages), "44%")
+        self.assertEqual(
+            imagen_row_form._metlife_palliative_limitations(pages),
+            "6 TIMES IN 8 YEARS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_sedation_limitations(pages),
+            "7 TIMES IN 8 YEARS",
+        )
+        self.assertEqual(imagen_row_form._metlife_sedation(pages), "58%")
+        self.assertEqual(imagen_row_form._metlife_nitrous(pages), "64%")
+        self.assertEqual(
+            imagen_row_form._metlife_nitrous_limitations(pages),
+            "*NOT COVERED",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_nightguard_limitations(pages),
+            "1 TIME IN 4 YEARS",
+        )
+        self.assertEqual(imagen_row_form._metlife_nightguard(pages), "72%")
+        self.assertEqual(
+            imagen_row_form._metlife_quads_allowed_one_day(pages),
+            "2 QUADS",
+        )
+        self.assertEqual(imagen_row_form._metlife_annual_max_amount(pages), "$1000.00")
+        self.assertEqual(
+            imagen_row_form._metlife_annual_max_remaining(pages),
+            "$661.00",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_ortho_lifetime_max(pages),
+            "$2500.00",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_ortho_ltm_remaining(pages),
+            "$1800.00",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_max_applies_to_preventative(pages),
+            "Yes",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_max_applies_to_preventative(
+                [
+                    [
+                        {"text": "Benefit", "x0": 292, "x1": 397, "top": 1042},
+                        {"text": "Maximums", "x0": 405, "x1": 566, "top": 1042},
+                        {"text": "Annual", "x0": 317, "x1": 382, "top": 1138},
+                        {"text": "Lifetime", "x0": 945, "x1": 1020, "top": 1138},
+                        {"text": "for", "x0": 317, "x1": 336, "top": 1180},
+                        {"text": "Diagnostic,", "x0": 340, "x1": 413, "top": 1180},
+                        {"text": "Restorative,", "x0": 417, "x1": 490, "top": 1180},
+                    ]
+                ]
+            ),
+            "No",
+        )
+        self.assertEqual(imagen_row_form._metlife_preventative(pages), "100%")
+        self.assertEqual(imagen_row_form._metlife_basic(pages), "50%-80%")
+        self.assertEqual(imagen_row_form._metlife_major(pages), "50%")
+        self.assertEqual(imagen_row_form._metlife_endo(pages), "80%")
+        self.assertEqual(imagen_row_form._metlife_perio(pages), "80%-100%")
+        self.assertEqual(
+            imagen_row_form._metlife_oral_surgery(pages),
+            "50%-80%",
+        )
+        self.assertEqual(imagen_row_form._metlife_orthodontics(pages), "55%")
+        self.assertEqual(imagen_row_form._metlife_ortho_deductible(pages), "Yes")
+        self.assertEqual(
+            imagen_row_form._metlife_ortho_age_limits(
+                [
+                    [
+                        {"text": "Plan", "x0": 292, "x1": 355, "top": 3504},
+                        {"text": "Provisions", "x0": 363, "x1": 513, "top": 3504},
+                        {"text": "Maximum", "x0": 325, "x1": 410, "top": 3907},
+                        {"text": "child", "x0": 419, "x1": 460, "top": 3907},
+                        {"text": "age", "x0": 466, "x1": 500, "top": 3907},
+                        {"text": "Maximum", "x0": 626, "x1": 710, "top": 3907},
+                        {"text": "age", "x0": 716, "x1": 746, "top": 3907},
+                        {"text": "for", "x0": 752, "x1": 776, "top": 3907},
+                        {"text": "non-orthodontic", "x0": 781, "x1": 920, "top": 3907},
+                        {"text": "child:", "x0": 1041, "x1": 1085, "top": 3907},
+                        {"text": "26,", "x0": 1090, "x1": 1115, "top": 3907},
+                        {"text": "Maximum", "x0": 325, "x1": 410, "top": 4453},
+                        {"text": "age", "x0": 419, "x1": 450, "top": 4453},
+                        {"text": "for", "x0": 456, "x1": 490, "top": 4453},
+                        {"text": "Child:", "x0": 626, "x1": 672, "top": 4453},
+                        {"text": "19,", "x0": 678, "x1": 702, "top": 4453},
+                        {"text": "End", "x0": 708, "x1": 740, "top": 4453},
+                        {"text": "Of", "x0": 745, "x1": 765, "top": 4453},
+                        {"text": "Month", "x0": 770, "x1": 820, "top": 4453},
+                        {"text": "orthodontics", "x0": 325, "x1": 430, "top": 4480},
+                        {"text": "Student:", "x0": 626, "x1": 696, "top": 4480},
+                        {"text": "19,", "x0": 702, "x1": 726, "top": 4480},
+                        {"text": "End", "x0": 732, "x1": 764, "top": 4480},
+                        {"text": "Of", "x0": 769, "x1": 789, "top": 4480},
+                        {"text": "Month", "x0": 794, "x1": 844, "top": 4480},
+                        {"text": "Employee:", "x0": 626, "x1": 710, "top": 4507},
+                        {"text": "Not", "x0": 718, "x1": 748, "top": 4507},
+                        {"text": "Covered", "x0": 754, "x1": 820, "top": 4507},
+                        {"text": "Spouse:", "x0": 626, "x1": 690, "top": 4534},
+                        {"text": "Not", "x0": 697, "x1": 727, "top": 4534},
+                        {"text": "Covered", "x0": 733, "x1": 800, "top": 4534},
+                        {"text": "Ortho", "x0": 325, "x1": 375, "top": 4585},
+                        {"text": "payment", "x0": 382, "x1": 455, "top": 4585},
+                        {"text": "method", "x0": 465, "x1": 530, "top": 4585},
+                        {"text": "Monthly", "x0": 626, "x1": 695, "top": 4585},
+                    ]
+                ]
+            ),
+            "Child: 19, End Of Month Student: 19, End Of Month "
+            "Employee: Not Covered Spouse: Not Covered",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_individual_deductible(pages),
+            "$50.00",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_individual_deductible_remaining(pages),
+            "$25.00",
+        )
+        self.assertEqual(imagen_row_form._metlife_family_deductible(pages), "$150.00")
+        self.assertEqual(
+            imagen_row_form._metlife_family_deductible_remaining(pages),
+            "$100.00",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_deductible_applies_to(pages),
+            "This annual deductible must be met each plan year for procedures.",
+        )
+
+    def test_metlife_upload_fills_the_mailing_address(self):
+        from reportlab.lib.pagesizes import letter
+        from reportlab.pdfgen import canvas
+
+        buffer = io.BytesIO()
+        page = canvas.Canvas(buffer, pagesize=letter)
+        page.drawString(72, 700, "We’re here to help")
+        page.drawString(
+            72,
+            680,
+            "Mail Claims to: MetLife Dental Claims, P.O. Box 981282, El Paso TX, 79998",
+        )
+        page.save()
+        response = self.client.post(
+            "/imagen-row/extract-pdf",
+            data={
+                "pdf_source": "metlife",
+                "patient_name": "Keep Me",
+                "pms_payer": "Aetna",
+                "pdf": (io.BytesIO(buffer.getvalue()), "Keep Me - Aetna.pdf"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        self.assertEqual(payload["values"]["patient_name"], "Keep Me")
+        self.assertEqual(
+            payload["values"]["insurance_mailing_address"],
+            "P.O. Box 981282, El Paso TX, 79998",
+        )
+        self.assertEqual(payload["values"]["payer_id"], "65978")
+        self.assertIn("Insurance Mailing Address", payload["updated"])
+        self.assertIn("Payer ID #", payload["updated"])
+
+    def test_extract_pdf_rejects_a_different_patient_file(self):
+        response = self.client.post(
+            "/imagen-row/extract-pdf",
+            data={
+                "patient_name": "Dobis, William",
+                "pms_payer": "UCCI",
+                "pdf": (io.BytesIO(b"not-read"), "Other, Patient - UCCI.pdf"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn(
+            "Dobis, William - UCCI.pdf",
+            response.get_json()["error"],
+        )
+
+    def test_age_limit_on_fluoride_uses_age_limitation_max(self):
+        pages = [
+            [
+                {"text": "Category", "x0": 20, "x1": 55, "top": 353},
+                {"text": "Ded.", "x0": 176, "x1": 194, "top": 353},
+                {"text": "Waived", "x0": 196, "x1": 224, "top": 353},
+                {"text": "Frequency", "x0": 284, "x1": 330, "top": 353},
+                {"text": "Age", "x0": 375, "x1": 390, "top": 353},
+                {"text": "Limitation", "x0": 393, "x1": 431, "top": 353},
+                {"text": "Age", "x0": 448, "x1": 463, "top": 353},
+                {"text": "Limitation", "x0": 465, "x1": 503, "top": 353},
+                {"text": "Waiting", "x0": 536, "x1": 565, "top": 353},
+                {"text": "(Min)", "x0": 412, "x1": 431, "top": 362},
+                {"text": "(Max)", "x0": 482, "x1": 503, "top": 362},
+                {"text": "Preventive", "x0": 20, "x1": 58, "top": 487},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 487},
+                {"text": "0", "x0": 424, "x1": 429, "top": 487},
+                {"text": "99", "x0": 497, "x1": 505, "top": 487},
+                {"text": "Preventive:", "x0": 20, "x1": 60, "top": 509},
+                {"text": "Fluoride", "x0": 62, "x1": 95, "top": 509},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 509},
+                {"text": "0", "x0": 424, "x1": 429, "top": 509},
+                {"text": "18", "x0": 497, "x1": 505, "top": 509},
+                {"text": "Preventive:", "x0": 20, "x1": 60, "top": 531},
+                {"text": "Sealant", "x0": 62, "x1": 95, "top": 531},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 531},
+                {"text": "0", "x0": 424, "x1": 429, "top": 531},
+                {"text": "14", "x0": 497, "x1": 505, "top": 531},
+                {"text": "Orthodontics", "x0": 20, "x1": 70, "top": 553},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 553},
+                {"text": "5", "x0": 424, "x1": 429, "top": 553},
+                {"text": "19", "x0": 497, "x1": 505, "top": 553},
+                {"text": "Orthodontics:", "x0": 20, "x1": 70, "top": 575},
+                {"text": "Child", "x0": 72, "x1": 95, "top": 575},
+                {"text": "YES", "x0": 176, "x1": 192, "top": 575},
+                {"text": "0", "x0": 424, "x1": 429, "top": 575},
+                {"text": "26", "x0": 497, "x1": 505, "top": 575},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._age_limitation_max_for_category(
+                pages, "Preventive: Fluoride"
+            ),
+            "18",
+        )
+        self.assertEqual(
+            imagen_row_form._age_limitation_max_for_category(pages, "Preventive"),
+            "99",
+        )
+        self.assertEqual(
+            imagen_row_form._age_limitation_max_for_category(
+                pages, "Preventive: Sealant"
+            ),
+            "14",
+        )
+        self.assertEqual(
+            imagen_row_form._age_limitation_max_for_category(pages, "Orthodontics"),
+            "19",
+        )
+        self.assertEqual(
+            imagen_row_form._age_limitation_max_for_category(
+                pages, "Orthodontics: Child"
+            ),
+            "26",
+        )
+        self.assertEqual(imagen_row_form._display_age_limit("0"), "No Age Limit")
+        self.assertEqual(
+            imagen_row_form._display_age_limit("0", "Not Covered"), "Not Covered"
+        )
+        self.assertEqual(imagen_row_form._display_age_limit("18"), "18")
+        self.assertEqual(
+            imagen_row_form._age_limit_with_coverage("0", "80"), "No Age Limit"
+        )
+        self.assertEqual(
+            imagen_row_form._age_limit_with_coverage("0", "0"), "Not Covered"
+        )
+        self.assertEqual(
+            imagen_row_form._age_limit_with_coverage("0", ""), "Not Covered"
+        )
+        pdf_bytes = imagen_row_form.build_output_pdf_bytes(
+            {
+                "age_limit_fluoride": "0",
+                "fluoride_d1206": "80",
+                "age_limit_sealants": "0",
+                "sealants_d1351": "0",
+                "ortho_age_limits": "0",
+            }
+        )
+        text = imagen_row_form.extract_text_from_pdf_bytes(pdf_bytes)
+        fluoride_at = text.index("Age Limit on Fluoride?")
+        sealant_row = text.index("Sealants (D1351)")
+        self.assertIn("No Age Limit", text[fluoride_at:sealant_row])
+        self.assertNotIn("Not Covered", text[fluoride_at:sealant_row])
+        self.assertIn("Age Limit on Sealants Not Covered", text.replace("\n", " "))
+
+
+if __name__ == "__main__":
+    unittest.main()
