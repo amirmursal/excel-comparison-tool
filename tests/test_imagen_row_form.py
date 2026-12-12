@@ -4968,5 +4968,216 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertIn("Age Limit on Sealants Not Covered", text.replace("\n", " "))
 
 
+def _layout_words(lines, char_width=6.0):
+    """Words for (x0, top, text) lines, one word per space, widths estimated."""
+    words = []
+    for x0, top, text in lines:
+        x = float(x0)
+        for token in text.split():
+            width = len(token) * char_width
+            words.append({"text": token, "x0": x, "x1": x + width, "top": top})
+            x += width + char_width
+    return words
+
+
+class MetLifeSealantFrequencyTest(unittest.TestCase):
+    def test_months_period_in_wrapped_detail_block(self):
+        # Wide print: network columns sit between the wrapped lines.
+        text = "\n".join(
+            [
+                "Show Procedures",
+                "SEALANTS IN-NETWORK OUT-OF-NETWORK",
+                "PREVENTIVE MetLife pays 100% MetLife pays 100%",
+                "Patient pays 0% Patient pays 0%",
+                "Frequency Limit: 1 TIME IN 60 MONTHS,",
+                "PERMANENT MOLARS ONLY, EXCLUDING",
+                "Deductible NO Deductible NO",
+                "WISDOM TEETH",
+                "Age Limit: 19",
+            ]
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_sealants_limitations([], text),
+            "1 TIME IN 60 MONTHS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_perm_molars_only([], text),
+            "PERMANENT MOLARS ONLY, EXCLUDING WISDOM TEETH",
+        )
+
+    def test_fiscal_years_on_one_line(self):
+        text = "\n".join(
+            [
+                "SEALANTS",
+                "PREVENTIVE",
+                "Frequency Limit: 1 TIME IN 3 FISCAL YEARS, PERMANENT MOLARS ONLY, "
+                "EXCLUDING WISDOM TEETH",
+                "Age Limit: 16",
+            ]
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_sealants_limitations([], text),
+            "1 TIME IN 3 FISCAL YEARS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_perm_molars_only([], text),
+            "PERMANENT MOLARS ONLY, EXCLUDING WISDOM TEETH",
+        )
+
+
+class MetLifeMailingAddressTest(unittest.TestCase):
+    def test_address_ends_at_zip_when_ocr_merges_next_column(self):
+        text = (
+            "Fax to: 1-859-389-6505 | Phone: 1-877-MET-DDS9 (1-877-638-3379)\n"
+            "Mail Claims to: MetLife Dental Claims, P.O. Box 981282, El Paso TX, "
+            "79998 Customer service hours: Monday - Friday 08:00 a.m. to 11:00 p.m. EST."
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_mailing_address(text),
+            "P.O. Box 981282, El Paso TX, 79998",
+        )
+
+    def test_no_ocr_when_every_page_has_text(self):
+        # No image-only pages: OCR is skipped without opening the PDF.
+        self.assertEqual(
+            imagen_row_form._ocr_image_only_pages_text(b"not a pdf", [[{"text": "x"}]]),
+            "",
+        )
+
+
+class MetLifeProvisionLayoutsTest(unittest.TestCase):
+    """Plan Provisions in MetLife prints of different widths (Oldham samples)."""
+
+    def test_narrow_print_with_keys_wrapped_over_lines(self):
+        # Key column at 59, value column at 179. Keys wrap onto two or three
+        # lines and the bicuspid answer is at the top of the next page.
+        page_one = _layout_words(
+            [
+                (34, 25, "Plan Provisions"),
+                (59, 245, "Basis of"),
+                (179, 245, "This plan pays benefits based on the service at"),
+                (59, 265, "payment"),
+                (179, 265, "Completion date"),
+                (59, 303, "Alternate"),
+                (179, 303, "This plan provides the alternate benefit of an amalgam"),
+                (59, 323, "Benefits"),
+                (179, 323, "filling for composite fillings performed on molar teeth:"),
+                (179, 343, "No"),
+                (179, 363, "This plan provides the alternate benefit of a full cast"),
+                (179, 383, "restoration for porcelain or veneer crowns on bicuspid"),
+            ]
+        )
+        page_two = _layout_words(
+            [
+                (179, 34, "teeth: Yes"),
+                (59, 72, "Anesthesia"),
+                (179, 72, "Benefits for Anesthesia are based on medical necessity"),
+                (59, 110, "Maximum age"),
+                (179, 110, "Child: 26, End Of Month"),
+                (59, 130, "for"),
+                (179, 130, "Student: 26, End Of Month"),
+                (59, 150, "orthodontics"),
+                (179, 150, "Employee: Not Covered"),
+                (179, 170, "Spouse: Not Covered"),
+                (59, 208, "Ortho"),
+                (179, 208, "Monthly Repetitive"),
+                (59, 246, "Cleanings and"),
+                (179, 246, "This plan combines the frequency limitation for"),
+                (59, 266, "Periodontal"),
+                (179, 266, "cleanings and periodontal maintenance visits. The"),
+                (59, 286, "Maintenance"),
+                (179, 286, "combined limit is 4"),
+                (180, 306, "Cindy M Oldham XXXXXXX8265 Search Again"),
+            ]
+        )
+        pages = [page_one, page_two]
+        self.assertEqual(imagen_row_form._metlife_fillings_downgrade(pages), "No")
+        self.assertEqual(imagen_row_form._metlife_crowns_downgrade(pages), "Yes")
+        self.assertEqual(
+            imagen_row_form._metlife_ortho_age_limits(pages),
+            "Child: 26, End Of Month Student: 26, End Of Month "
+            "Employee: Not Covered Spouse: Not Covered",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_d4910_combined(pages),
+            "This plan combines the frequency limitation for cleanings and "
+            "periodontal maintenance visits. The combined limit is 4",
+        )
+
+    def test_basis_of_payment_on_page_after_heading(self):
+        # "Plan Provisions" is the last line of one page; entries start the next.
+        page_one = _layout_words(
+            [
+                (40, 405, "Plan Provisions"),
+                (24, 589, "https://dentalprovider.metlife.com/eligibility/plandetails 5/7"),
+            ]
+        )
+        page_two = _layout_words(
+            [
+                (24, 16, "12/11/26, 5:09 PM MetDental"),
+                (65, 43, "Coverage is selected for"),
+                (231, 43, "Employee, spouse and children"),
+                (65, 81, "Benefit Period"),
+                (231, 81, "FISCAL YEAR"),
+                (231, 101, "Start Date: 07/01/2026"),
+                (231, 121, "End Date: 06/30/2027"),
+                (65, 159, "Basis of payment"),
+                (231, 159, "This plan pays benefits based on the service at"),
+                (231, 179, "Seat date"),
+                (65, 217, "Waiting Period"),
+                (231, 217, "Basic and Preventive Care: No waiting period"),
+                (231, 237, "Major: No waiting period"),
+            ]
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_paid_at_prep_or_seat([page_one, page_two]),
+            "This plan pays benefits based on the service at Seat date",
+        )
+
+    def test_block_on_page_after_heading_with_print_footer(self):
+        # Wide print: value column at 387, but the heading is on one page and
+        # the entries on the next, separated by the browser print footer.
+        page_one = _layout_words(
+            [
+                (137, 430, "Plan Provisions"),
+                (162, 694, "Waiting"),
+                (387, 694, "Major: No waiting period"),
+                (162, 732, "Maximum child age"),
+                (387, 732, "Maximum age for non-orthodontic services for a child: 26"),
+                (24, 769, "https://dentalprovider.metlife.com/eligibility/plandetails"),
+            ]
+        )
+        page_two = _layout_words(
+            [
+                (24, 16, "12/12/26, 12:08 AM MetDental"),
+                (162, 43, "Alternate Benefits"),
+                (387, 43, "This plan provides the alternate benefit of an amalgam filling for composite fillings performed on molar"),
+                (387, 63, "teeth: Yes"),
+                (387, 83, "This plan provides the alternate benefit of a full cast restoration for porcelain or veneer crowns on bicuspid"),
+                (387, 103, "teeth: No"),
+                (162, 141, "Maximum age for"),
+                (387, 141, "Child: 26, End Of Month"),
+                (162, 161, "orthodontics"),
+                (387, 161, "Student: 26, End Of Month"),
+                (387, 181, "Spouse: Not Covered"),
+                (162, 219, "Cleanings and Periodontal"),
+                (387, 219, "This plan combines the frequency limitation"),
+                (162, 239, "Maintenance"),
+                (387, 239, "combined limit is 4"),
+            ]
+        )
+        pages = [page_one, page_two]
+        self.assertEqual(imagen_row_form._metlife_fillings_downgrade(pages), "Yes")
+        self.assertEqual(imagen_row_form._metlife_crowns_downgrade(pages), "No")
+        self.assertEqual(
+            imagen_row_form._metlife_ortho_age_limits(pages),
+            "Child: 26, End Of Month Student: 26, End Of Month Spouse: Not Covered",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_d4910_combined(pages),
+            "This plan combines the frequency limitation combined limit is 4",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
