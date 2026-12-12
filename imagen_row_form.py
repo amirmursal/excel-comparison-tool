@@ -290,6 +290,11 @@ EV_FORM_FIELD_KEYS = FORM_FIELD_KEYS + tuple(
     "verified_by",
     "date_verified",
 )
+# DD INS has its own EV required list. It starts as the EV list without
+# Plan ID; trim it here once the DD INS field mapping is final.
+DD_INS_EV_FORM_FIELD_KEYS = tuple(
+    key for key in EV_FORM_FIELD_KEYS if key != "plan_id"
+)
 EV_PLAN_NOTE_FIELD_KEYS = (
     "limited_exams_limitations",
     "fluoride_d1206_limitations",
@@ -363,10 +368,17 @@ def _pdf_stem_matches(stem, patient, payer):
 
 PDF_SOURCE_DENTICON = "denticon"
 PDF_SOURCE_METLIFE = "metlife"
+PDF_SOURCE_DD_INS = "dd_ins"
 PDF_SOURCE_CHOICES = (
     (PDF_SOURCE_DENTICON, "Other (Denticon)"),
     (PDF_SOURCE_METLIFE, "MetLife"),
+    (PDF_SOURCE_DD_INS, "DD INS"),
 )
+# Choosing these sources writes this value into (PMS) Payer.
+PDF_SOURCE_PAYERS = {
+    PDF_SOURCE_METLIFE: "MetLife",
+    PDF_SOURCE_DD_INS: "DD INS",
+}
 
 
 def pdf_source_from_form(form):
@@ -375,7 +387,7 @@ def pdf_source_from_form(form):
     if form is not None and hasattr(form, "get"):
         raw = form.get("pdf_source")
     key = str(raw or "").strip().lower()
-    if key in {PDF_SOURCE_DENTICON, PDF_SOURCE_METLIFE}:
+    if key in {PDF_SOURCE_DENTICON, PDF_SOURCE_METLIFE, PDF_SOURCE_DD_INS}:
         return key
     return ""
 
@@ -2181,14 +2193,16 @@ def _metlife_help_phone(text):
 _OCR_MAX_PAGES = 3
 
 
-def _ocr_image_only_pages_text(pdf_bytes, page_word_lists, max_pages=_OCR_MAX_PAGES):
+def _ocr_image_only_pages_text(
+    pdf_bytes, page_word_lists, max_pages=_OCR_MAX_PAGES, from_start=False
+):
     """OCR text of pages that are only a picture (no text layer).
 
     Some MetLife printouts end with a screenshot of the "We're here to help"
     block, so "Mail Claims to" and the phone exist only as pixels. Pages with
     no words in page_word_lists are candidates; only the last few that hold an
-    image are read. Returns "" when Tesseract is not installed or OCR fails,
-    so uploads still work without it.
+    image are read (the first few when from_start is set). Returns "" when
+    Tesseract is not installed or OCR fails, so uploads still work without it.
     """
     candidates = [i for i, words in enumerate(page_word_lists or []) if not words]
     if not candidates:
@@ -2206,7 +2220,8 @@ def _ocr_image_only_pages_text(pdf_bytes, page_word_lists, max_pages=_OCR_MAX_PA
                 for i in candidates
                 if i < len(pdf.pages) and pdf.pages[i].images
             ]
-            for page in image_pages[-max_pages:]:
+            chosen = image_pages[:max_pages] if from_start else image_pages[-max_pages:]
+            for page in chosen:
                 image = page.to_image(resolution=300).original
                 texts.append(pytesseract.image_to_string(image) or "")
     except Exception:
@@ -2646,32 +2661,98 @@ def _metlife_covered_header(words):
     return None, None
 
 
-def _metlife_covered_service_percent(page_word_lists, category):
-    """Benefit Level, In-Network percentage for one Covered Services category."""
+METLIFE_NETWORK_IN = "in"
+METLIFE_NETWORK_OUT = "out"
+
+
+def _metlife_network(page_word_lists):
+    """Out when Provider Network Status says Out-of-Network, else In."""
+    status = _metlife_provider_network_status(page_word_lists).lower()
+    if re.search(r"\bout\b|out-of", status):
+        return METLIFE_NETWORK_OUT
+    return METLIFE_NETWORK_IN
+
+
+def _metlife_benefit_column_bounds(header, anchor):
+    """Left and right x of the Benefit Level column headed by anchor."""
+    anchor_x = float(anchor.get("x0", 0))
+    benefits = [word for word in header if _word_token(word) == "benefit"]
+    left_benefits = [word for word in benefits if float(word.get("x0", 0)) <= anchor_x]
+    right_benefits = [word for word in benefits if float(word.get("x0", 0)) > anchor_x]
+    if not left_benefits:
+        return None
+    left = float(max(left_benefits, key=lambda word: float(word.get("x0", 0))).get("x0", 0)) - 4
+    right = (
+        float(min(right_benefits, key=lambda word: float(word.get("x0", 0))).get("x0", 0)) - 6
+        if right_benefits
+        else anchor_x + 220
+    )
+    return left, right
+
+
+def _metlife_out_of_network_anchor(header, in_network):
+    """Out-of-Network header word, also when wrapped as "Out-of-" over "Network"."""
+    in_x = float(in_network.get("x0", 0))
+    for word in header:
+        if _word_token(word) == "out-of-network":
+            return word
+    tokens = {_word_token(word) for word in header}
+    if "out-of-" not in tokens:
+        return None
+    networks = [
+        word
+        for word in header
+        if _word_token(word) == "network" and float(word.get("x0", 0)) > in_x + 20
+    ]
+    if not networks:
+        return None
+    return min(networks, key=lambda word: float(word.get("x0", 0)))
+
+
+def _metlife_covered_columns(words, network=METLIFE_NETWORK_IN):
+    """Header top, label right edge, and value column bounds for Covered Services.
+
+    Category names always sit left of the In-Network column. Values come from
+    Benefit Level, In-Network or Benefit Level, Out-of-Network.
+    """
+    header, in_network = _metlife_covered_header(words)
+    if header is None or in_network is None:
+        return None
+    in_bounds = _metlife_benefit_column_bounds(header, in_network)
+    if in_bounds is None:
+        return None
+    anchor = in_network
+    bounds = in_bounds
+    if network == METLIFE_NETWORK_OUT:
+        anchor = _metlife_out_of_network_anchor(header, in_network)
+        if anchor is None:
+            return None
+        bounds = _metlife_benefit_column_bounds(header, anchor)
+        if bounds is None:
+            return None
+    header_top = float(in_network.get("top", 0))
+    return header_top, in_bounds[0], bounds[0], bounds[1]
+
+
+def _metlife_covered_service_percent(
+    page_word_lists, category, network=METLIFE_NETWORK_IN
+):
+    """Benefit Level percentage for one Covered Services category.
+
+    In-Network or Out-of-Network column, picked by network.
+    """
     target = str(category or "").strip().lower()
     if not target:
         return ""
     for words in page_word_lists or []:
-        header, in_network = _metlife_covered_header(words)
-        if header is None or in_network is None:
+        columns = _metlife_covered_columns(words, network)
+        if columns is None:
             continue
-        in_x = float(in_network.get("x0", 0))
-        benefits = [word for word in header if _word_token(word) == "benefit"]
-        left_benefits = [word for word in benefits if float(word.get("x0", 0)) <= in_x]
-        right_benefits = [word for word in benefits if float(word.get("x0", 0)) > in_x]
-        if not left_benefits:
-            continue
-        left = float(max(left_benefits, key=lambda word: float(word.get("x0", 0))).get("x0", 0)) - 4
-        right = (
-            float(min(right_benefits, key=lambda word: float(word.get("x0", 0))).get("x0", 0)) - 6
-            if right_benefits
-            else in_x + 220
-        )
-        header_top = float(in_network.get("top", 0))
+        header_top, label_right, left, right = columns
 
         def _label_on_row(row):
             label_words = [
-                word for word in row if float(word.get("x0", 0)) < left
+                word for word in row if float(word.get("x0", 0)) < label_right
             ]
             label_words.sort(key=lambda word: float(word.get("x0", 0)))
             return _clean_extracted(
@@ -2723,72 +2804,59 @@ def _metlife_covered_service_percent(page_word_lists, category):
     return ""
 
 
-def _metlife_preventative(page_word_lists):
-    """In-Network Benefit Level for the PREVENTIVE covered-service category."""
-    return _metlife_covered_service_percent(page_word_lists, "preventive")
+def _metlife_preventative(page_word_lists, network=METLIFE_NETWORK_IN):
+    """In-Network or Out-of-Network Benefit Level for PREVENTIVE."""
+    return _metlife_covered_service_percent(page_word_lists, "preventive", network)
 
 
-def _metlife_basic(page_word_lists):
-    """In-Network Benefit Level for the RESTORATIVE covered-service category."""
-    return _metlife_covered_service_percent(page_word_lists, "restorative")
+def _metlife_basic(page_word_lists, network=METLIFE_NETWORK_IN):
+    """In-Network or Out-of-Network Benefit Level for RESTORATIVE."""
+    return _metlife_covered_service_percent(page_word_lists, "restorative", network)
 
 
-def _metlife_major(page_word_lists):
-    """In-Network Benefit Level for PROSTHODONTICS (Removable)."""
-    return _metlife_covered_service_percent(page_word_lists, "prosthodontics (removable)")
+def _metlife_major(page_word_lists, network=METLIFE_NETWORK_IN):
+    """In-Network or Out-of-Network Benefit Level for PROSTHODONTICS (Removable)."""
+    return _metlife_covered_service_percent(page_word_lists, "prosthodontics (removable)", network)
 
 
-def _metlife_endo(page_word_lists):
-    """In-Network Benefit Level for the ENDODONTICS covered-service category."""
-    return _metlife_covered_service_percent(page_word_lists, "endodontics")
+def _metlife_endo(page_word_lists, network=METLIFE_NETWORK_IN):
+    """In-Network or Out-of-Network Benefit Level for ENDODONTICS."""
+    return _metlife_covered_service_percent(page_word_lists, "endodontics", network)
 
 
-def _metlife_perio(page_word_lists):
-    """In-Network Benefit Level for the PERIODONTICS covered-service category."""
-    return _metlife_covered_service_percent(page_word_lists, "periodontics")
+def _metlife_perio(page_word_lists, network=METLIFE_NETWORK_IN):
+    """In-Network or Out-of-Network Benefit Level for PERIODONTICS."""
+    return _metlife_covered_service_percent(page_word_lists, "periodontics", network)
 
 
-def _metlife_oral_surgery(page_word_lists):
-    """In-Network Benefit Level for ORAL AND MAXILLOFACIAL SURGERY."""
-    return _metlife_covered_service_percent(
-        page_word_lists, "oral and maxillofacial surgery"
-    )
+def _metlife_oral_surgery(page_word_lists, network=METLIFE_NETWORK_IN):
+    """In-Network or Out-of-Network Benefit Level for ORAL AND MAXILLOFACIAL SURGERY."""
+    return _metlife_covered_service_percent(page_word_lists, "oral and maxillofacial surgery", network)
 
 
-def _metlife_orthodontics(page_word_lists):
-    """In-Network Benefit Level for the ORTHODONTICS covered-service category."""
-    return _metlife_covered_service_percent(page_word_lists, "orthodontics")
+def _metlife_orthodontics(page_word_lists, network=METLIFE_NETWORK_IN):
+    """In-Network or Out-of-Network Benefit Level for ORTHODONTICS."""
+    return _metlife_covered_service_percent(page_word_lists, "orthodontics", network)
 
 
-def _metlife_ortho_deductible(page_word_lists):
-    """In-Network Deductible Applies value for the Orthodontics category.
+def _metlife_ortho_deductible(page_word_lists, network=METLIFE_NETWORK_IN):
+    """Deductible Applies value for the Orthodontics category.
 
-    Out-of-Network and other categories are not used.
+    In-Network or Out-of-Network column, picked by network. Other categories
+    are not used.
     """
     page_word_lists = _metlife_with_next_page(page_word_lists)
     for words in page_word_lists or []:
-        header, in_network = _metlife_covered_header(words)
-        if header is None or in_network is None:
+        columns = _metlife_covered_columns(words, network)
+        if columns is None:
             continue
-        in_x = float(in_network.get("x0", 0))
-        benefits = [word for word in header if _word_token(word) == "benefit"]
-        left_benefits = [word for word in benefits if float(word.get("x0", 0)) <= in_x]
-        right_benefits = [word for word in benefits if float(word.get("x0", 0)) > in_x]
-        if not left_benefits:
-            continue
-        left = float(max(left_benefits, key=lambda word: float(word.get("x0", 0))).get("x0", 0)) - 4
-        right = (
-            float(min(right_benefits, key=lambda word: float(word.get("x0", 0))).get("x0", 0)) - 6
-            if right_benefits
-            else in_x + 220
-        )
-        header_top = float(in_network.get("top", 0))
+        header_top, label_right, left, right = columns
         category_top = None
         for row in _cluster_word_rows(words):
             row_top = min(float(word.get("top", 0)) for word in row)
             if row_top <= header_top + 2:
                 continue
-            label_words = [word for word in row if float(word.get("x0", 0)) < left]
+            label_words = [word for word in row if float(word.get("x0", 0)) < label_right]
             label_words.sort(key=lambda word: float(word.get("x0", 0)))
             label = _clean_extracted(
                 " ".join(str(word.get("text") or "").strip() for word in label_words)
@@ -3545,8 +3613,10 @@ def _metlife_fmd_limitations(page_word_lists):
 def _metlife_quads_allowed_one_day(page_word_lists):
     """Frequency Limit under PERIODONTAL SCALING/ ROOT PLANING.
 
-    Planing may sit on the next line. The value is the text after Frequency
+    Planing may sit on the next line. The limit is the text after Frequency
     Limit and stops before Deductible. The next In-Network section is not used.
+    Only the part after the first comma or slash is kept. A limit with neither
+    becomes "No Restriction".
     """
     for words in page_word_lists or []:
         rows = _cluster_word_rows(words)
@@ -3591,8 +3661,16 @@ def _metlife_quads_allowed_one_day(page_word_lists):
                     " ".join(str(word.get("text") or "") for word in kept)
                 )
                 if text:
-                    return text
+                    return _metlife_quads_after_separator(text)
     return ""
+
+
+def _metlife_quads_after_separator(text):
+    """Text after the first comma or slash, else "No Restriction"."""
+    match = re.search(r"[,/]", text)
+    if not match:
+        return "No Restriction"
+    return _clean_extracted(text[match.end() :]) or "No Restriction"
 
 
 def _metlife_arestin_limitations(page_word_lists):
@@ -3916,99 +3994,35 @@ def _metlife_family_deductible_remaining(page_word_lists):
 
 
 def _metlife_deductible_applies_to(page_word_lists):
-    """Prose under Individual in Annual Deductible.
+    """First line starting with "*" below the Annual Deductible heading.
 
-    Dollar labels and the Family copy of the same sentence are not included.
-    Footnotes under the section are not included.
+    The "*" marker is dropped. Wrapped lines after it are not included. The
+    search stops at the Covered Services table.
     """
     page_word_lists = _metlife_with_next_page(page_word_lists)
-    skip_tokens = {"remaining", "total", "paid", "to", "date"}
     for words in page_word_lists or []:
         rows = _cluster_word_rows(words)
-        header_top = None
-        for row in rows:
+        header_index = None
+        for index, row in enumerate(rows):
             tokens = {_word_token(word) for word in row}
             if "annual" in tokens and "deductible" in tokens:
-                header_top = min(float(word.get("top", 0)) for word in row)
+                header_index = index
                 break
-        if header_top is None:
+        if header_index is None:
             continue
-        end_top = header_top + 400
-        for row in rows:
-            top = min(float(word.get("top", 0)) for word in row)
-            if top <= header_top + 8:
-                continue
+        for row in rows[header_index + 1 :]:
             tokens = {_word_token(word) for word in row}
-            if "covered" in tokens and "services" in tokens:
-                end_top = top
-                break
-        section = [
-            word
-            for word in words
-            if header_top < float(word.get("top", 0)) < end_top
-        ]
-        individual = next(
-            (word for word in section if _word_token(word) == "individual"),
-            None,
-        )
-        if individual is None:
-            continue
-        family = next(
-            (word for word in section if _word_token(word) == "family"),
-            None,
-        )
-        individual_top = float(individual.get("top", 0))
-        individual_x = float(individual.get("x0", 0))
-        family_x = (
-            float(family.get("x0", 0))
-            if family is not None
-            else individual_x + 700
-        )
-        footnote_top = end_top
-        for word in section:
-            if str(word.get("text") or "").strip() != "*":
-                continue
-            top = float(word.get("top", 0))
-            if individual_top < top < footnote_top:
-                footnote_top = top
-        amount_x = family_x
-        for word in section:
-            top = float(word.get("top", 0))
-            x0 = float(word.get("x0", 0))
-            if not (individual_top < top < footnote_top):
-                continue
-            if not (individual_x - 4 <= x0 < family_x):
-                continue
-            text = str(word.get("text") or "").strip()
-            if (
-                text == "$"
-                or _word_token(word) in skip_tokens
-                or re.fullmatch(r"[\d,]+(?:\.\d{2})?", text)
+            if ("covered" in tokens and "services" in tokens) or (
+                "procedure" in tokens and "category" in tokens
             ):
-                if x0 < amount_x:
-                    amount_x = x0
-        chosen = []
-        for word in section:
-            top = float(word.get("top", 0))
-            x0 = float(word.get("x0", 0))
-            if not (individual_top < top < footnote_top):
+                break
+            row = sorted(row, key=lambda word: float(word.get("x0", 0)))
+            line = " ".join(str(word.get("text") or "").strip() for word in row)
+            if not line.startswith("*"):
                 continue
-            if not (individual_x - 4 <= x0 < amount_x - 4):
-                continue
-            text = str(word.get("text") or "").strip()
-            if not text or text == "$":
-                continue
-            if _word_token(word) in skip_tokens:
-                continue
-            if re.fullmatch(r"[\d,]+(?:\.\d{2})?", text):
-                continue
-            chosen.append(word)
-        chosen.sort(key=lambda word: (float(word.get("top", 0)), float(word.get("x0", 0))))
-        prose = _clean_extracted(
-            " ".join(str(word.get("text") or "").strip() for word in chosen)
-        )
-        if prose:
-            return prose
+            text = _clean_extracted(line.lstrip("*").strip())
+            if text:
+                return text
     return ""
 
 
@@ -4782,6 +4796,187 @@ def _metlife_start_date(page_word_lists):
     return ""
 
 
+_DD_INS_DATE_RE = re.compile(r"^\d{1,2}/\d{1,2}/\d{2,4}$")
+
+
+def _dd_ins_id_token(token):
+    token = str(token or "").strip(",;")
+    if re.fullmatch(r"[A-Z0-9-]{4,}", token, re.IGNORECASE) and re.search(r"\d", token):
+        return token
+    return ""
+
+
+def _dd_ins_member_table_row(text):
+    """(Member ID, Group number) from the DD INS member table.
+
+    The table reads:
+        Member type  Date of birth  Member ID     Group number
+        Subscriber   01/16/1989     115474241401  11291-00036
+    On the row below the header, the Member ID follows the date of birth and
+    the Group number follows the Member ID.
+    """
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    for index, line in enumerate(lines):
+        if not re.search(r"\bmember\s+id\b", line, re.IGNORECASE):
+            continue
+        for value_line in lines[index + 1:index + 4]:
+            tokens = value_line.split()
+            for pos, token in enumerate(tokens[:-1]):
+                if not _DD_INS_DATE_RE.match(token):
+                    continue
+                member_id = _dd_ins_id_token(tokens[pos + 1])
+                if not member_id:
+                    continue
+                group_number = ""
+                if pos + 2 < len(tokens):
+                    group_number = _dd_ins_id_token(tokens[pos + 2])
+                return member_id, group_number
+    return "", ""
+
+
+def _dd_ins_inline_id(text, label_re):
+    match = re.search(
+        label_re + r"\s*[:#]\s*([A-Z0-9][A-Z0-9-]{3,})", str(text or ""), re.IGNORECASE
+    )
+    return match.group(1) if match else ""
+
+
+def _dd_ins_member_id(text):
+    """Member ID from "Member ID: X" or from the member table row."""
+    return (
+        _dd_ins_inline_id(text, r"\bmember\s+id")
+        or _dd_ins_member_table_row(text)[0]
+    )
+
+
+def _dd_ins_group_number(text):
+    """Group number from "Group number: X" or from the member table row."""
+    return (
+        _dd_ins_inline_id(text, r"\bgroup\s+(?:number|no\.?|#)")
+        or _dd_ins_member_table_row(text)[1]
+    )
+
+
+_DD_INS_PHONE_RE = re.compile(
+    r"(?:\bphone\b|\(?\b\d{3}\)?[\s.-]*\d{3}[\s.-]+\d{4}\b|\b1-\d{3}-)", re.IGNORECASE
+)
+_DD_INS_ADDRESS_STOP_RE = re.compile(
+    r"payer\s+id|this\s+information|https?://|\d{1,2}/\d{1,2}/\d{2,4},", re.IGNORECASE
+)
+_DD_INS_ZIP_END_RE = re.compile(r"\b[A-Z]{2},?\s+\d{5}(?:-\d{4})?\b")
+
+
+def _dd_ins_mailing_address(text):
+    """Address from the "Claims mailing address" section.
+
+        Claims mailing address
+        Delta Dental Insurance Company      <- skipped (insurance name)
+        P.O. Box 1809
+        Alpharetta, GA 30023-1809
+        Claim payer ID: 94276
+
+    becomes "P.O. Box 1809, Alpharetta, GA 30023-1809". Reading starts at the
+    second line of the block and stops at a phone number, the payer ID line,
+    or after the ZIP code.
+    """
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    for index, line in enumerate(lines):
+        if not re.fullmatch(r"claims?\s+mailing\s+address\s*:?", line, re.IGNORECASE):
+            continue
+        block = [value for value in lines[index + 1:index + 8] if value]
+        parts = []
+        for value in block[1:]:
+            phone = _DD_INS_PHONE_RE.search(value)
+            if phone:
+                value = value[:phone.start()].strip(" ,;:-")
+            if _DD_INS_ADDRESS_STOP_RE.search(value):
+                break
+            if value:
+                zip_end = _DD_INS_ZIP_END_RE.search(value)
+                if zip_end:
+                    value = value[:zip_end.end()]
+                parts.append(value)
+            if phone or _DD_INS_ZIP_END_RE.search(value):
+                break
+        address = ", ".join(parts)
+        if address:
+            return _clean_extracted(address)
+    return ""
+
+
+def _dd_ins_claim_payer_id(text):
+    """Value after "Claim payer ID:" ("Claim payer ID: 94276" -> "94276")."""
+    match = re.search(
+        r"\bclaim\s+payer\s+id\s*[:#]?\s*([A-Z0-9][A-Z0-9-]*)",
+        str(text or ""),
+        re.IGNORECASE,
+    )
+    return match.group(1) if match else ""
+
+
+def _dd_ins_group_name(text):
+    """Value after "Group:" in the member header.
+
+    "Group: Roper Technologies, Inc. - Roper Technologies, Inc. F1" becomes
+    "Roper Technologies, Inc. - Roper Technologies, Inc.". Trailing F1/F98
+    style tokens are markers drawn on the screenshot, not part of the name.
+    """
+    for line in str(text or "").splitlines():
+        match = re.match(r"\s*group\s*:\s*(.+)", line, re.IGNORECASE)
+        if not match:
+            continue
+        value = re.sub(r"(?:\s+F\d{1,3})+\s*$", "", match.group(1)).strip()
+        if value:
+            return _clean_extracted(value)
+    return ""
+
+
+def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
+    """Fields read from a DD INS PDF. Field mappings are added per field.
+
+    The DD INS portal print's first page is a screenshot (member table with
+    Member ID), so the first image-only page is read with OCR.
+    """
+    text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
+    found = {"_plan_notes": []}
+    address = _dd_ins_mailing_address(text)
+    if address:
+        found["insurance_mailing_address"] = address
+    payer_id = _dd_ins_claim_payer_id(text)
+    if payer_id:
+        found["payer_id"] = payer_id
+    member_id = _dd_ins_member_id(text)
+    group_name = _dd_ins_group_name(text)
+    group_number = _dd_ins_group_number(text)
+    if not member_id or not group_name or not group_number:
+        # The member header (Group, Member ID, Group number) is a screenshot
+        # on page 1.
+        ocr_text = _ocr_image_only_pages_text(
+            pdf_bytes, page_word_lists, max_pages=1, from_start=True
+        )
+        member_id = member_id or _dd_ins_member_id(ocr_text)
+        group_name = group_name or _dd_ins_group_name(ocr_text)
+        group_number = group_number or _dd_ins_group_number(ocr_text)
+        text = "\n".join(part for part in (ocr_text, text) if part)
+    if group_name:
+        found["group_name"] = group_name
+    if group_number:
+        found["group_number"] = group_number
+    if member_id:
+        # Member ID replaces the Subscriber ID from the allocation link.
+        found["_override_pms_subscriber_id"] = member_id
+    return text, found
+
+
+def pdf_reader_for_source(source):
+    """Extractor for the selected PDF source dropdown value."""
+    if source == PDF_SOURCE_METLIFE:
+        return extract_metlife_fields_from_pdf_bytes
+    if source == PDF_SOURCE_DD_INS:
+        return extract_dd_ins_fields_from_pdf_bytes
+    return extract_fields_from_pdf_bytes
+
+
 def extract_metlife_fields_from_pdf_bytes(pdf_bytes):
     """Fields read from a MetLife portal PDF. Other MetLife mappings are added later."""
     text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
@@ -5041,28 +5236,29 @@ def extract_metlife_fields_from_pdf_bytes(pdf_bytes):
     max_applies = _metlife_max_applies_to_preventative(page_word_lists)
     if max_applies:
         found["preventative_subject_to_annual_max"] = max_applies
-    preventative = _metlife_preventative(page_word_lists)
+    network = _metlife_network(page_word_lists)
+    preventative = _metlife_preventative(page_word_lists, network)
     if preventative:
         found["preventative"] = preventative
-    basic = _metlife_basic(page_word_lists)
+    basic = _metlife_basic(page_word_lists, network)
     if basic:
         found["basic"] = basic
-    major = _metlife_major(page_word_lists)
+    major = _metlife_major(page_word_lists, network)
     if major:
         found["major"] = major
-    endo = _metlife_endo(page_word_lists)
+    endo = _metlife_endo(page_word_lists, network)
     if endo:
         found["endo"] = endo
-    perio = _metlife_perio(page_word_lists)
+    perio = _metlife_perio(page_word_lists, network)
     if perio:
         found["perio"] = perio
-    oral_surgery = _metlife_oral_surgery(page_word_lists)
+    oral_surgery = _metlife_oral_surgery(page_word_lists, network)
     if oral_surgery:
         found["oral_surgery"] = oral_surgery
-    orthodontics = _metlife_orthodontics(page_word_lists)
+    orthodontics = _metlife_orthodontics(page_word_lists, network)
     if orthodontics:
         found["orthodontics_coverage"] = orthodontics
-    ortho_deductible = _metlife_ortho_deductible(page_word_lists)
+    ortho_deductible = _metlife_ortho_deductible(page_word_lists, network)
     if ortho_deductible:
         found["ortho_deductible"] = ortho_deductible
     ortho_age = _metlife_ortho_age_limits(page_word_lists)
@@ -5626,6 +5822,13 @@ def fill_missing_fields(current_values, extracted_values):
             updates[key] = extracted
         else:
             filled[key] = ""
+    member_id = str(
+        (extracted_values or {}).get("_override_pms_subscriber_id") or ""
+    ).strip()
+    if member_id:
+        if filled.get("pms_subscriber_id") != member_id:
+            updates["pms_subscriber_id"] = member_id
+        filled["pms_subscriber_id"] = member_id
     pdf_payer = str((extracted_values or {}).get("_denticon_carrier_payer") or "").strip()
     if pdf_payer:
         if filled.get("pms_payer") != pdf_payer:
@@ -5665,18 +5868,26 @@ def missing_required_fields(values):
     ]
 
 
+def ev_required_field_keys(source=""):
+    """EV inputs that must be filled for the selected PDF source."""
+    if source == PDF_SOURCE_DD_INS:
+        return DD_INS_EV_FORM_FIELD_KEYS
+    if source == PDF_SOURCE_METLIFE:
+        return tuple(key for key in EV_FORM_FIELD_KEYS if key != "plan_id")
+    return EV_FORM_FIELD_KEYS
+
+
 def missing_ev_fields(values, source=""):
     """Labels for one-page EV inputs that are still blank.
 
-    MetLife does not require Plan ID.
+    MetLife and DD INS do not require Plan ID.
     """
     labels = dict(FORM_FIELDS + OPTIONAL_FORM_FIELDS)
     values = values or {}
-    skip = {"plan_id"} if source == PDF_SOURCE_METLIFE else set()
     return [
         labels.get(key, key)
-        for key in EV_FORM_FIELD_KEYS
-        if key not in skip and not str(values.get(key) or "").strip()
+        for key in ev_required_field_keys(source)
+        if not str(values.get(key) or "").strip()
     ]
 
 
@@ -6761,6 +6972,8 @@ PAGE_TEMPLATE = """
         let previewObjectUrl = null;
         let filledFieldsEditable = false;
         const pdfFilledKeys = new Set();
+        // Link values a PDF replaced, restored when the PDF source changes.
+        const pdfReplacedValues = {};
 
         function lockFilledInput(input) {
             if (!input || input.type !== 'text') return;
@@ -6804,10 +7017,19 @@ PAGE_TEMPLATE = """
             return form.querySelectorAll('input[type="text"]');
         }
 
-        function fieldIsRequired(input) {
+        const ddInsEvKeys = new Set({{ dd_ins_ev_field_keys | tojson }});
+
+        function fieldIsRequired(input, scope) {
             const source = document.getElementById('pdf_source');
-            if (input && input.id === 'plan_id' && source && source.value === 'metlife') {
+            const sourceValue = source ? source.value : '';
+            if (
+                input && input.id === 'plan_id' &&
+                (sourceValue === 'metlife' || sourceValue === 'dd_ins')
+            ) {
                 return false;
+            }
+            if (input && scope === 'ev' && sourceValue === 'dd_ins') {
+                return ddInsEvKeys.has(input.id);
             }
             return true;
         }
@@ -6816,7 +7038,7 @@ PAGE_TEMPLATE = """
             const fields = fieldsForScope(scope || 'bv');
             if (!fields.length) return false;
             return Array.prototype.every.call(fields, function (input) {
-                if (!fieldIsRequired(input)) return true;
+                if (!fieldIsRequired(input, scope || 'bv')) return true;
                 return String(input.value || '').trim() !== '';
             });
         }
@@ -6838,7 +7060,7 @@ PAGE_TEMPLATE = """
             form.querySelectorAll('input[type="text"]').forEach(function (input) {
                 const evField = input.hasAttribute('data-ev-field');
                 const inScope = active !== 'ev' || evField;
-                const empty = fieldIsRequired(input) && inScope && String(input.value || '').trim() === '';
+                const empty = fieldIsRequired(input, active) && inScope && String(input.value || '').trim() === '';
                 const group = input.closest('.form-group');
                 const dateWrap = input.closest('.date-field');
                 input.classList.toggle('field-invalid', empty && !dateWrap && !evField);
@@ -7004,14 +7226,16 @@ PAGE_TEMPLATE = """
 
         const payerLinkInput = document.getElementById('pms_payer_link');
         let payerLinkFrozen = false;
-        let payerBeforeMetlife = null;
+        // MetLife and DD INS write a fixed (PMS) Payer; the link payer is kept for the file name check.
+        const sourcePayers = {{ pdf_source_payers | tojson }};
+        let payerBeforeSource = null;
         function rememberLinkPayer() {
             if (payerLinkFrozen || !payerLinkInput) return;
             const source = document.getElementById('pdf_source');
             if (
-                source && source.value === 'metlife' &&
-                payerBeforeMetlife !== null &&
-                String(payerBeforeMetlife).trim()
+                source && sourcePayers[source.value] &&
+                payerBeforeSource !== null &&
+                String(payerBeforeSource).trim()
             ) {
                 return;
             }
@@ -7024,18 +7248,19 @@ PAGE_TEMPLATE = """
         function applySourcePayer(sourceValue) {
             const payer = document.getElementById('pms_payer');
             if (!payer) return;
-            if (sourceValue === 'metlife') {
-                if (payerBeforeMetlife === null) payerBeforeMetlife = payer.value;
+            const fixedPayer = sourcePayers[sourceValue];
+            if (fixedPayer) {
+                if (payerBeforeSource === null) payerBeforeSource = payer.value;
                 if (payerLinkInput && !String(payerLinkInput.value || '').trim()) {
-                    payerLinkInput.value = 'MetLife';
+                    payerLinkInput.value = fixedPayer;
                 }
-                payer.value = 'MetLife';
+                payer.value = fixedPayer;
                 updateProcessButton();
                 return;
             }
-            if (payerBeforeMetlife !== null) {
-                payer.value = payerBeforeMetlife;
-                payerBeforeMetlife = null;
+            if (payerBeforeSource !== null) {
+                payer.value = payerBeforeSource;
+                payerBeforeSource = null;
                 updateProcessButton();
             }
         }
@@ -7074,6 +7299,10 @@ PAGE_TEMPLATE = """
                     if (!input || input.type === 'date') return;
                     const before = String(input.value || '').trim();
                     const next = values[key] || '';
+                    if (before && before !== String(next).trim() && !(key in pdfReplacedValues)) {
+                        // A PDF value replaced a link value (DD INS Member ID).
+                        pdfReplacedValues[key] = input.value;
+                    }
                     input.value = next;
                     const picker = document.getElementById(key + '_picker');
                     if (picker) picker.value = toIsoDate(next);
@@ -7163,6 +7392,11 @@ PAGE_TEMPLATE = """
                 }
             });
             pdfFilledKeys.clear();
+            Object.keys(pdfReplacedValues).forEach(function (key) {
+                const input = document.getElementById(key);
+                if (input) input.value = pdfReplacedValues[key];
+                delete pdfReplacedValues[key];
+            });
             syncManualFields();
             setPayerPdfNote('');
             const graftSource = document.getElementById('bone_graft_d7953_source');
@@ -7417,6 +7651,8 @@ def render_page(values, error=""):
         pdf_only_fields=PDF_ONLY_FIELDS,
         date_fields=DATE_FIELD_KEYS,
         ev_field_keys=EV_FORM_FIELD_KEYS,
+        dd_ins_ev_field_keys=list(DD_INS_EV_FORM_FIELD_KEYS),
+        pdf_source_payers=PDF_SOURCE_PAYERS,
         ev_plan_note_fields=list(EV_PLAN_NOTE_FIELD_KEYS),
         placeholders={},
         date_input_value=_to_date_input_value,

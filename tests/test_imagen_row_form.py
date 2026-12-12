@@ -3042,6 +3042,170 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         )
         self.assertNotIn('id="date_verified_picker" aria-label="Choose date" value="" disabled', html)
 
+    def test_dd_ins_is_a_pdf_source_with_fixed_payer(self):
+        html = self.client.get("/imagen-row").get_data(as_text=True)
+        self.assertIn('<option value="dd_ins">DD INS</option>', html)
+        self.assertIn('"dd_ins": "DD INS"', html)
+        self.assertEqual(
+            imagen_row_form.pdf_source_from_form({"pdf_source": "DD_INS"}),
+            imagen_row_form.PDF_SOURCE_DD_INS,
+        )
+        self.assertIs(
+            imagen_row_form.pdf_reader_for_source(imagen_row_form.PDF_SOURCE_DD_INS),
+            imagen_row_form.extract_dd_ins_fields_from_pdf_bytes,
+        )
+        self.assertIs(
+            imagen_row_form.pdf_reader_for_source(imagen_row_form.PDF_SOURCE_METLIFE),
+            imagen_row_form.extract_metlife_fields_from_pdf_bytes,
+        )
+        self.assertIs(
+            imagen_row_form.pdf_reader_for_source(imagen_row_form.PDF_SOURCE_DENTICON),
+            imagen_row_form.extract_fields_from_pdf_bytes,
+        )
+        self.assertEqual(
+            imagen_row_form.pms_payer_pdf_notice(
+                "DD Michigan", "UCCI INN", imagen_row_form.PDF_SOURCE_DD_INS
+            ),
+            "",
+        )
+
+    def test_dd_ins_member_id_replaces_link_subscriber_id(self):
+        ocr_text = (
+            "Plan: Delta Dental PPO\n"
+            "Member type Date of birth Member ID Group number\n"
+            "Subscriber 01/16/1989 115474241401 11291-00036\n"
+            "F98 F2\n"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_member_id(ocr_text), "115474241401")
+        self.assertEqual(
+            imagen_row_form._dd_ins_member_id("Member ID: W12345678"), "W12345678"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_member_id("No member table"), "")
+        filled, updates = imagen_row_form.fill_missing_fields(
+            {"pms_subscriber_id": "LINK-999"},
+            {"_override_pms_subscriber_id": "115474241401"},
+        )
+        self.assertEqual(filled["pms_subscriber_id"], "115474241401")
+        self.assertEqual(updates["pms_subscriber_id"], "115474241401")
+        # Without a DD INS Member ID the link value stays.
+        filled, updates = imagen_row_form.fill_missing_fields(
+            {"pms_subscriber_id": "LINK-999"}, {"pms_subscriber_id": "OTHER"}
+        )
+        self.assertEqual(filled["pms_subscriber_id"], "LINK-999")
+        self.assertNotIn("pms_subscriber_id", updates)
+
+    def test_dd_ins_mailing_address_from_claims_section(self):
+        text = (
+            "Waiting periods\n"
+            "Claims mailing address\n"
+            "Delta Dental Insurance Company\n"
+            "P.O. Box 1809\n"
+            "Alpharetta, GA 30023-1809\n"
+            "Claim payer ID: 94276\n"
+            "This information is based on our records\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_mailing_address(text),
+            "P.O. Box 1809, Alpharetta, GA 30023-1809",
+        )
+        with_phone = (
+            "Claims mailing address\n"
+            "Delta Dental of Kansas\n"
+            "PO Box 789769\n"
+            "Wichita KS 67278\n"
+            "Phone: 800-234-3375\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_mailing_address(with_phone),
+            "PO Box 789769, Wichita KS 67278",
+        )
+        phone_same_line = (
+            "Claims mailing address\n"
+            "Delta Dental\n"
+            "123 Main St Topeka 800-234-3375\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_mailing_address(phone_same_line),
+            "123 Main St Topeka",
+        )
+        self.assertEqual(imagen_row_form._dd_ins_mailing_address("No section"), "")
+
+    def test_dd_ins_group_name_from_group_line(self):
+        ocr_text = (
+            "Plan: Delta Dental PPO\n"
+            "Group: Roper Technologies, Inc. - Roper Technologies, Inc. F1\n"
+            "Member type Date of birth Member ID Group number\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_group_name(ocr_text),
+            "Roper Technologies, Inc. - Roper Technologies, Inc.",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_group_name("Group: Acme Corp"), "Acme Corp"
+        )
+        # The "Group number" column header is not the Group line.
+        self.assertEqual(
+            imagen_row_form._dd_ins_group_name("Member ID Group number"), ""
+        )
+
+    def test_dd_ins_group_number_from_member_table(self):
+        ocr_text = (
+            "Member type Date of birth Member ID Group number\n"
+            "Subscriber 01/16/1989 115474241401 11291-00036\n"
+            "F98 F2\n"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_group_number(ocr_text), "11291-00036")
+        self.assertEqual(
+            imagen_row_form._dd_ins_group_number("Group number: 11291-00036"),
+            "11291-00036",
+        )
+        # A table row without a group column leaves Group Number blank.
+        self.assertEqual(
+            imagen_row_form._dd_ins_group_number(
+                "Member type Date of birth Member ID\nSubscriber 01/16/1989 1154742\n"
+            ),
+            "",
+        )
+        self.assertEqual(imagen_row_form._dd_ins_group_number("Group: Acme"), "")
+
+    def test_dd_ins_payer_id_from_claim_payer_id(self):
+        self.assertEqual(
+            imagen_row_form._dd_ins_claim_payer_id(
+                "Alpharetta, GA 30023-1809\nClaim payer ID: 94276\nThis information"
+            ),
+            "94276",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_claim_payer_id("Claim Payer ID CDKS1"), "CDKS1"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_claim_payer_id("Payer: Delta"), "")
+
+    def test_dd_ins_skips_plan_id_for_bv_and_ev(self):
+        self.assertNotIn("plan_id", imagen_row_form.DD_INS_EV_FORM_FIELD_KEYS)
+        base = {key: "x" for key in imagen_row_form.EV_FORM_FIELD_KEYS}
+        base.update(
+            {
+                "plan_id": "",
+                "patient_name": "Jane Doe",
+                "pms_payer": "DD INS",
+                "appointment_date": "10/06/2026",
+                "effective_date_of_plan": "01/01/2026",
+                "date_verified": "11/28/2026",
+            }
+        )
+        dd_ins = dict(base, pdf_source="dd_ins")
+        self.assertEqual(
+            self.client.post("/imagen-row/process", data=dd_ins).status_code, 200
+        )
+        self.assertEqual(
+            self.client.post("/imagen-row/process-ev", data=dd_ins).status_code, 200
+        )
+        # Denticon still requires Plan ID on the EV output.
+        denticon = dict(base, pdf_source="denticon")
+        rejected = self.client.post("/imagen-row/process-ev", data=denticon)
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("Plan ID", rejected.get_json()["error"])
+
     def test_root_without_query_redirects_to_comparison(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 302)
@@ -3096,7 +3260,8 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertIn('id="patient_name"', html)
         self.assertIn('id="pms-payer-pdf-note"', html)
         self.assertIn('name="pms_payer_link" value="Aetna"', html)
-        self.assertIn("payer.value = 'MetLife'", html)
+        self.assertIn('"metlife": "MetLife"', html)
+        self.assertIn("payer.value = fixedPayer", html)
         self.assertIn("readonly", html)
         self.assertIn('id="process-btn" disabled', html)
         self.assertIn("Process BV form", html)
@@ -4715,8 +4880,32 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(imagen_row_form._metlife_nightguard(pages), "72%")
         self.assertEqual(
             imagen_row_form._metlife_quads_allowed_one_day(pages),
-            "2 QUADS",
+            "No Restriction",
         )
+        for limit, expected in (
+            ("1 per quadrant every 24 months, 2 QUADS", "2 QUADS"),
+            ("Once per 24 months/ 4 quads per day", "4 quads per day"),
+            ("A, B, C", "B, C"),
+            ("Once per 24 months,", "No Restriction"),
+        ):
+            row = [
+                {"text": "PERIODONTAL", "x0": 317, "x1": 470, "top": 100},
+                {"text": "SCALING/", "x0": 492, "x1": 580, "top": 100},
+                {"text": "ROOT", "x0": 617, "x1": 670, "top": 100},
+                {"text": "IN-NETWORK", "x0": 740, "x1": 860, "top": 100},
+                {"text": "PLANING", "x0": 317, "x1": 400, "top": 136},
+                {"text": "Frequency", "x0": 317, "x1": 390, "top": 200},
+                {"text": "Limit:", "x0": 403, "x1": 445, "top": 200},
+            ]
+            x = 451
+            for part in limit.split(" "):
+                row.append({"text": part, "x0": x, "x1": x + 10, "top": 200})
+                x += 14
+            with self.subTest(limit=limit):
+                self.assertEqual(
+                    imagen_row_form._metlife_quads_allowed_one_day([row]),
+                    expected,
+                )
         self.assertEqual(imagen_row_form._metlife_annual_max_amount(pages), "$1000.00")
         self.assertEqual(
             imagen_row_form._metlife_annual_max_remaining(pages),
@@ -4761,6 +4950,29 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         )
         self.assertEqual(imagen_row_form._metlife_orthodontics(pages), "55%")
         self.assertEqual(imagen_row_form._metlife_ortho_deductible(pages), "Yes")
+        self.assertEqual(imagen_row_form._metlife_network(pages), "in")
+        out = imagen_row_form.METLIFE_NETWORK_OUT
+        self.assertEqual(imagen_row_form._metlife_preventative(pages, out), "80%")
+        self.assertEqual(imagen_row_form._metlife_basic(pages, out), "40%-60%")
+        self.assertEqual(imagen_row_form._metlife_major(pages, out), "40%")
+        self.assertEqual(imagen_row_form._metlife_endo(pages, out), "60%")
+        self.assertEqual(imagen_row_form._metlife_perio(pages, out), "40%-90%")
+        self.assertEqual(imagen_row_form._metlife_oral_surgery(pages, out), "40%-70%")
+        self.assertEqual(imagen_row_form._metlife_orthodontics(pages, out), "35%")
+        self.assertEqual(imagen_row_form._metlife_ortho_deductible(pages, out), "No")
+        out_pages = [
+            [
+                dict(word, text="Out-of-Network")
+                if word.get("text") == "In-Network" and word.get("top") == 990
+                else word
+                for word in pages[0]
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._metlife_provider_network_status(out_pages),
+            "Out-of-Network",
+        )
+        self.assertEqual(imagen_row_form._metlife_network(out_pages), "out")
         self.assertEqual(
             imagen_row_form._metlife_ortho_age_limits(
                 [
@@ -4821,7 +5033,27 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         )
         self.assertEqual(
             imagen_row_form._metlife_deductible_applies_to(pages),
-            "This annual deductible must be met each plan year for procedures.",
+            "No deductible applies",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_deductible_applies_to(
+                [
+                    [
+                        {"text": "*", "x0": 296, "x1": 304, "top": 1284},
+                        {"text": "Above", "x0": 308, "x1": 350, "top": 1284},
+                        {"text": "Annual", "x0": 292, "x1": 366, "top": 1413},
+                        {"text": "Deductible", "x0": 373, "x1": 489, "top": 1413},
+                        {"text": "Individual", "x0": 317, "x1": 407, "top": 1473},
+                        {"text": "*Applies", "x0": 292, "x1": 350, "top": 1613},
+                        {"text": "to", "x0": 354, "x1": 370, "top": 1613},
+                        {"text": "Basic", "x0": 374, "x1": 410, "top": 1613},
+                        {"text": "wrapped", "x0": 292, "x1": 350, "top": 1635},
+                        {"text": "*", "x0": 292, "x1": 300, "top": 1660},
+                        {"text": "Second", "x0": 304, "x1": 350, "top": 1660},
+                    ]
+                ]
+            ),
+            "Applies to Basic",
         )
 
     def test_metlife_upload_fills_the_mailing_address(self):

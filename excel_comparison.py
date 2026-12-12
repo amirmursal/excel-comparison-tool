@@ -7343,11 +7343,7 @@ def imagen_row_extract_pdf():
     source = imagen_row_form.pdf_source_from_form(request.form)
     if not source:
         return jsonify({"error": "Select a PDF source before uploading."}), 400
-    reader = (
-        imagen_row_form.extract_metlife_fields_from_pdf_bytes
-        if source == imagen_row_form.PDF_SOURCE_METLIFE
-        else imagen_row_form.extract_fields_from_pdf_bytes
-    )
+    reader = imagen_row_form.pdf_reader_for_source(source)
     try:
         text, extracted = reader(pdf.read())
     except Exception as exc:
