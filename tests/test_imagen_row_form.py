@@ -3030,6 +3030,18 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertIn("Jane Doe", linked_html)
         self.assertIn("Aetna", linked_html)
 
+    def test_date_verified_defaults_to_today_in_browser_and_stays_editable(self):
+        html = self.client.get("/imagen-row").get_data(as_text=True)
+        self.assertIn("function defaultDateVerified()", html)
+        # Rendered empty and not readonly, so the browser fills the local date
+        # and the user can still change it.
+        self.assertIn(
+            'id="date_verified" name="date_verified" placeholder="MM/DD/YYYY" '
+            'maxlength="10" inputmode="numeric" value="" autocomplete="off"',
+            html,
+        )
+        self.assertNotIn('id="date_verified_picker" aria-label="Choose date" value="" disabled', html)
+
     def test_root_without_query_redirects_to_comparison(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 302)
