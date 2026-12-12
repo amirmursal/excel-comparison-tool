@@ -3168,6 +3168,124 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         )
         self.assertEqual(imagen_row_form._dd_ins_group_number("Group: Acme"), "")
 
+    def test_dd_ins_effective_date_from_member_eligibility(self):
+        ocr_text = (
+            "Eligibility & Benefits\n\n"
+            "Member eligibility\n"
+            "07/18/2016 - present\n"
+            "F3\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_member_eligibility_start(ocr_text), "07/18/2016"
+        )
+        # Same-row table layout: the date of birth is not a range, so skip it.
+        table = (
+            "Member type Date of birth Member ID Group number Member eligibility\n"
+            "Subscriber 01/16/1989 115474241401 11291-00036 7/1/2020 - 12/31/2026\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_member_eligibility_start(table), "07/01/2020"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_member_eligibility_start("Member eligibility\nNone"),
+            "",
+        )
+
+    def test_dd_ins_cob_from_benefits_overview_first_network(self):
+        ocr_text = (
+            "Benefits overview\n\n"
+            "Eligibility & Benefits\n\n"
+            "Select a link from the following list to view specific procedure codes.\n\n"
+            "Treatment type Contract benefit level\n\n"
+            "F4\n\n"
+            "Delta Dental PPO Dentist\n\n"
+            "Diagnostic\n"
+            "50% - 100%\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_benefits_overview_network(ocr_text),
+            "Delta Dental PPO Dentist",
+        )
+        one_line = (
+            "Benefits overview\n"
+            "Treatment type Contract benefit level\n"
+            "F4 Delta Dental PPO Dentist Delta Dental Premier Dentist Non-Delta Dental Dentist\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_benefits_overview_network(one_line),
+            "Delta Dental PPO Dentist",
+        )
+        # Provider Network Status uses this value; Coordination of Benefits
+        # comes from Plan provisions (COB Rule) instead.
+        readers = dict(imagen_row_form._DD_INS_HEADER_READERS)
+        self.assertIs(
+            readers["provider_network_status"],
+            imagen_row_form._dd_ins_benefits_overview_network,
+        )
+        self.assertNotIn("coordination_of_benefits", readers)
+        # Later text pages repeat the table header without the section title.
+        self.assertEqual(
+            imagen_row_form._dd_ins_benefits_overview_network(
+                "Treatment type Contract benefit level\nPreventive\n100% 100% 100%\n"
+            ),
+            "",
+        )
+
+    def test_dd_ins_cob_from_plan_provisions_cob_rule(self):
+        # Proportions from the DD INS sample: key column 39, description 170,
+        # wrapped lines ~11pt apart (the measured line pitch on that page) and
+        # entries ~26pt apart.
+        entries = [
+            ("Basis of Payment", [
+                "PPO Providers are reimbursed at the PPO schedule",
+                "and Premier Providers at their Premier schedule.",
+                "Costs are higher with a Non-Delta Provider.",
+                "This applies in every state.",
+            ]),
+            ("Orthodontic Payment", [
+                "Following the initial claim payment, the remaining",
+                "benefit will be paid within 12 months provided",
+                "the patient remains eligible and treatment",
+                "continues.",
+            ]),
+            ("Group Internal Dual Coverage", ["N/A"]),
+            ("COB Rule", [
+                "Standard: Coordination of Benefits (COB) is calculated",
+                "(OIC) remaining allowed amount.",
+            ]),
+            ("Assignment of Benefits", ["Group accepts assignment of benefits."]),
+            ("Removal of Impacted Teeth", [
+                "If the removal of impacted teeth is covered under your plan,",
+                "claims should first be submitted to your dental plan.",
+                "Medical plans pay second for these",
+                "procedures.",
+            ]),
+        ]
+        lines = [(32, 275, "Plan provisions"), (40, 307, "Provisions"), (170, 307, "Description")]
+        top = 307
+        for key, description in entries:
+            top += 26
+            lines.append((39, top, key))
+            for offset, value in enumerate(description):
+                lines.append((170, top + 11 * offset, value))
+            top += 11 * (len(description) - 1)
+        # The sample continues with left-aligned tables printed at ~9pt pitch
+        # (Waiting periods, Benefit package history).
+        top += 40
+        lines.append((39, top, "Waiting periods"))
+        for row in range(12):
+            top += 9
+            lines.append((39, top, f"01/01/2026 - PDN0427{row}"))
+        page = []
+        for line in lines:
+            # Small print font: about 3.5pt per character.
+            page.extend(_layout_words([line], char_width=3.5))
+        self.assertEqual(
+            imagen_row_form._metlife_provision_value([page], "cob rule"),
+            "Standard: Coordination of Benefits (COB) is calculated "
+            "(OIC) remaining allowed amount.",
+        )
+
     def test_dd_ins_payer_id_from_claim_payer_id(self):
         self.assertEqual(
             imagen_row_form._dd_ins_claim_payer_id(

@@ -4931,6 +4931,75 @@ def _dd_ins_group_name(text):
     return ""
 
 
+_DD_INS_DATE_RANGE_RE = re.compile(
+    r"\b(\d{1,2}/\d{1,2}/\d{4})\s*[-–]\s*(?:present\b|\d{1,2}/\d{1,2}/\d{4})",
+    re.IGNORECASE,
+)
+
+
+def _dd_ins_member_eligibility_start(text):
+    """Start date under "Member eligibility" ("07/18/2016 - present").
+
+    Only a date range counts, so a date of birth on the same table row is
+    not taken by mistake.
+    """
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    for index, line in enumerate(lines):
+        label = re.search(r"\bmember\s+eligibility\b", line, re.IGNORECASE)
+        if not label:
+            continue
+        window = [line[label.end():]] + lines[index + 1:index + 4]
+        for value in window:
+            match = _DD_INS_DATE_RANGE_RE.search(value)
+            if match:
+                return _format_mmddyyyy(match.group(1))
+    return ""
+
+
+_DD_INS_MARKER_RE = re.compile(r"(?:^|\s)F\d{1,3}(?=\s|$)")
+
+
+def _dd_ins_benefits_overview_network(text):
+    """First value under "Contract benefit level" in "Benefits overview".
+
+        Treatment type   Contract benefit level
+                         Delta Dental PPO Dentist   Delta Dental Premier Dentist ...
+
+    gives "Delta Dental PPO Dentist". When OCR puts the network columns on
+    one line, only the first column (through "Dentist") is kept.
+    """
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    in_overview = False
+    for index, line in enumerate(lines):
+        if re.search(r"\bbenefits\s+overview\b", line, re.IGNORECASE):
+            in_overview = True
+            continue
+        if not in_overview or not re.search(
+            r"\bcontract\s+benefit\s+level\b", line, re.IGNORECASE
+        ):
+            continue
+        for value in lines[index + 1:index + 6]:
+            value = _DD_INS_MARKER_RE.sub(" ", value).strip()
+            if not value:
+                continue
+            first_column = re.match(r".*?\bdentist\b", value, re.IGNORECASE)
+            if first_column:
+                value = first_column.group(0)
+            return _clean_extracted(value)
+    return ""
+
+
+# Fields from the page 1 screenshot (member header and Benefits overview).
+# _override_pms_subscriber_id: Member ID replaces the link Subscriber ID.
+_DD_INS_HEADER_READERS = (
+    ("_override_pms_subscriber_id", _dd_ins_member_id),
+    ("group_name", _dd_ins_group_name),
+    ("group_number", _dd_ins_group_number),
+    ("effective_date_of_plan", _dd_ins_member_eligibility_start),
+    ("provider_network_status", _dd_ins_benefits_overview_network),
+)
+
+
 def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     """Fields read from a DD INS PDF. Field mappings are added per field.
 
@@ -4945,26 +5014,24 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     payer_id = _dd_ins_claim_payer_id(text)
     if payer_id:
         found["payer_id"] = payer_id
-    member_id = _dd_ins_member_id(text)
-    group_name = _dd_ins_group_name(text)
-    group_number = _dd_ins_group_number(text)
-    if not member_id or not group_name or not group_number:
-        # The member header (Group, Member ID, Group number) is a screenshot
-        # on page 1.
+    # Plan provisions table: Provisions "COB Rule" -> its Description.
+    # The table reader is shared with MetLife (same key/description layout).
+    cob_rule = _metlife_provision_value(page_word_lists, "cob rule")
+    if cob_rule:
+        found["coordination_of_benefits"] = cob_rule
+    # The member header on page 1 is a screenshot. Read it from the text
+    # layer first and OCR the first image-only page once if anything is missing.
+    header_readers = _DD_INS_HEADER_READERS
+    header = {key: reader(text) for key, reader in header_readers}
+    if not all(header.values()):
         ocr_text = _ocr_image_only_pages_text(
             pdf_bytes, page_word_lists, max_pages=1, from_start=True
         )
-        member_id = member_id or _dd_ins_member_id(ocr_text)
-        group_name = group_name or _dd_ins_group_name(ocr_text)
-        group_number = group_number or _dd_ins_group_number(ocr_text)
+        for key, reader in header_readers:
+            header[key] = header[key] or reader(ocr_text)
         text = "\n".join(part for part in (ocr_text, text) if part)
-    if group_name:
-        found["group_name"] = group_name
-    if group_number:
-        found["group_number"] = group_number
-    if member_id:
-        # Member ID replaces the Subscriber ID from the allocation link.
-        found["_override_pms_subscriber_id"] = member_id
+    # _override_pms_subscriber_id: Member ID replaces the link Subscriber ID.
+    found.update({key: value for key, value in header.items() if value})
     return text, found
 
 
