@@ -2,6 +2,7 @@ import io
 import os
 import sys
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -3223,6 +3224,20 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             imagen_row_form._dd_ins_benefits_overview_network,
         )
         self.assertNotIn("coordination_of_benefits", readers)
+        # --psm 6 OCR lifts the tall Non-Delta header above the PPO column.
+        psm6 = (
+            "Benefits overview\n"
+            "Treatment type Contract benefit level\n"
+            "F4 Non-Delta Dental Dentist\n"
+            "Delta Dental PPO Dentist Delta Dental Premier Dentist (Benefits based on contract\n"
+            "allowance)\n"
+            "Diagnostic\n"
+            "50% - 100% 50% - 100% 50% - 100%\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_benefits_overview_network(psm6),
+            "Delta Dental PPO Dentist",
+        )
         # Later text pages repeat the table header without the section title.
         self.assertEqual(
             imagen_row_form._dd_ins_benefits_overview_network(
@@ -3285,6 +3300,675 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "Standard: Coordination of Benefits (COB) is calculated "
             "(OIC) remaining allowed amount.",
         )
+
+    def test_dd_ins_calendar_year_from_first_maximums_period(self):
+        text = (
+            "Maximums\n"
+            "Type Treatment type Network Amount Used Remaining\n"
+            "Calendar Individual Maximum Diagnostic Delta Dental PPO Dentist $2,500.00\n"
+            "Accumulation period for this Endodontics\n"
+            "program\n"
+            "Adjunctive General Services (Benefits based on contract\n"
+            "(1/1/2026 - 12/31/2026)\n"
+            "Lifetime Individual Maximum Orthodontics Delta Dental PPO Dentist\n"
+            "Deductibles\n"
+            "Calendar Family Deductible (7/1/2026 - 6/30/2027)\n"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_maximums_period(text), "01/01 - 12/31")
+        fiscal = "Maximums\nFiscal Individual Maximum\n(7/1/2026 - 6/30/2027)\nDeductibles\n"
+        self.assertEqual(imagen_row_form._dd_ins_maximums_period(fiscal), "07/01 - 06/30")
+        # A period only under Deductibles is not used.
+        self.assertEqual(
+            imagen_row_form._dd_ins_maximums_period(
+                "Maximums\nLifetime Individual Maximum\nDeductibles\n(1/1/2026 - 12/31/2026)\n"
+            ),
+            "",
+        )
+        # Brackets on another Type (Lifetime) are not the calendar row's period.
+        self.assertEqual(
+            imagen_row_form._dd_ins_maximums_period(
+                "Maximums\n(3/1/2026 - 2/28/2027)\n"
+                "Calendar Individual Maximum Diagnostic $2,500.00\n"
+                "Lifetime Individual Maximum Orthodontics (1/1/2020 - 12/31/2099)\n"
+            ),
+            "",
+        )
+
+    def test_dd_ins_annual_max_from_calendar_individual_maximum(self):
+        text = (
+            "Maximums\n"
+            "Type Treatment type Network Amount Used Remaining\n"
+            "Calendar Individual Maximum Diagnostic Delta Dental PPO Dentist "
+            "$2,500.00 $109.00 $2,391.00\n"
+            "Lifetime Individual Maximum Orthodontics Delta Dental PPO Dentist "
+            "$1,500.00 $0.00 $1,500.00\n"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_individual_maximum(text), "$2,500.00")
+        self.assertEqual(
+            imagen_row_form._dd_ins_individual_maximum(text, "remaining"), "$2,391.00"
+        )
+        # Without all three columns, Remaining is left blank (not guessed).
+        self.assertEqual(
+            imagen_row_form._dd_ins_individual_maximum(
+                "Calendar Individual Maximum Diagnostic $2,500.00", "remaining"
+            ),
+            "",
+        )
+        # Only the Lifetime (ortho) row: no annual max.
+        self.assertEqual(
+            imagen_row_form._dd_ins_individual_maximum(
+                "Lifetime Individual Maximum Orthodontics $1,500.00 $0.00 $1,500.00"
+            ),
+            "",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_individual_maximum(
+                "Fiscal Individual Maximum Diagnostic\nDelta Dental PPO Dentist $1,000.00"
+            ),
+            "$1,000.00",
+        )
+
+    def test_dd_ins_individual_deductible_amount(self):
+        text = (
+            "Maximums\n"
+            "Calendar Individual Maximum Diagnostic Delta Dental PPO Dentist "
+            "$2,500.00 $109.00 $2,391.00\n"
+            "Deductibles\n"
+            "Calendar Family Deductible Diagnostic Delta Dental PPO Dentist "
+            "$150.00 $0.00 $150.00\n"
+            "Calendar Individual Deductible Diagnostic Delta Dental PPO Dentist "
+            "$50.00 $0.00 $50.00\n"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_individual_deductible(text), "$50.00")
+        remaining = text.replace("$50.00 $0.00 $50.00", "$50.00 $20.00 $30.00")
+        self.assertEqual(
+            imagen_row_form._dd_ins_individual_deductible(remaining, "remaining"), "$30.00"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_individual_deductible("Calendar Family Deductible $150.00"),
+            "",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_period_row_amount(text, "Family Deductible"), "$150.00"
+        )
+        family_used = text.replace("$150.00 $0.00 $150.00", "$150.00 $40.00 $110.00")
+        self.assertEqual(
+            imagen_row_form._dd_ins_period_row_amount(
+                family_used, "Family Deductible", "remaining"
+            ),
+            "$110.00",
+        )
+
+    def test_dd_ins_deductible_applies_from_family_deductible_treatment_types(self):
+        # Positions from the DD INS sample: Type 39, Treatment type 170,
+        # Network 290. The list continues on the next page.
+        header = [(39, 0, "Type"), (170, 0, "Treatment type"), (290, 0, "Network"),
+                  (410, 0, "Amount"), (470, 0, "Used"), (530, 0, "Remaining")]
+
+        def rows(top, items):
+            return [(x0, top + dy, text) for x0, dy, text in items]
+
+        page_one = _layout_words(
+            [(32, 539, "Deductibles")]
+            + rows(642, header)
+            + [
+                (39, 669, "Calendar Family Deductible"),
+                (170, 669, "Diagnostic"),
+                (290, 669, "Delta Dental PPO Dentist"),
+                (410, 669, "$150.00"), (470, 669, "$0.00"), (530, 669, "$150.00"),
+                (39, 683, "Accumulation period for this"),
+                (170, 683, "Endodontics"),
+                (39, 693, "program"),
+                (170, 697, "Adjunctive General Services"),
+                (290, 697, "(Benefits based on contract"),
+                (39, 703, "(1/1/2026 - 12/31/2026)"),
+                (170, 739, "Periodontics"),
+                (24, 770, "https://www.deltadentalins.com/provider-tools 2/4"),
+            ],
+            char_width=4.0,
+        )
+        page_two = _layout_words(
+            [(24, 10, "12/9/26, 8:44 AM Eligibility & Benefits")]
+            + rows(40, header)
+            + [
+                (170, 60, "Prosthodontics; Fixed"),
+                (170, 74, "Restorative"),
+                (39, 100, "Calendar Individual Deductible"),
+                (170, 100, "Diagnostic"),
+                (170, 114, "Preventive"),
+                (32, 160, "Plan provisions"),
+            ],
+            char_width=4.0,
+        )
+        pages = [page_one, page_two]
+        self.assertEqual(
+            imagen_row_form._dd_ins_treatment_types(pages, "Calendar Family Deductible"),
+            "Diagnostic, Endodontics, Adjunctive General Services, Periodontics, "
+            "Prosthodontics; Fixed, Restorative",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_treatment_types(pages, "Calendar Individual Deductible"),
+            "Diagnostic, Preventive",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_treatment_types(pages, "Fiscal Family Deductible"), ""
+        )
+
+    def test_dd_ins_max_applies_to_preventative_from_maximum_treatment_types(self):
+        header = [(39, 100, "Type"), (170, 100, "Treatment type"), (290, 100, "Network"),
+                  (410, 100, "Amount"), (470, 100, "Used"), (530, 100, "Remaining")]
+
+        def extract(types):
+            lines = [(32, 80, "Maximums")] + header
+            lines.append((39, 130, "Calendar Individual Maximum"))
+            for index, name in enumerate(types):
+                lines.append((170, 130 + 14 * index, name))
+            lines.append((39, 130 + 14 * len(types) + 20, "Lifetime Individual Maximum"))
+            lines.append((170, 130 + 14 * len(types) + 20, "Preventive"))
+            words = _layout_words(lines, char_width=4.0)
+            with mock.patch.object(
+                imagen_row_form, "_read_pdf_text_and_words", return_value=("", words, [words])
+            ), mock.patch.object(
+                imagen_row_form, "_ocr_image_only_pages_text", return_value=""
+            ):
+                return imagen_row_form.extract_dd_ins_fields_from_pdf_bytes(b"")[1]
+
+        found = extract(["Diagnostic", "Preventive", "Restorative"])
+        self.assertEqual(found["preventative_subject_to_annual_max"], "Yes")
+        # Preventive only on the Lifetime row does not count.
+        found = extract(["Diagnostic", "Restorative"])
+        self.assertEqual(found["preventative_subject_to_annual_max"], "No")
+
+    def test_dd_ins_preventative_from_benefits_overview(self):
+        text = (
+            "Maximums\n"
+            "Calendar Individual Maximum Diagnostic\n"
+            "Preventive\n"
+            "Restorative\n"
+            "12/9/26, 8:44 AM Eligibility & Benefits\n"
+            "Treatment type Contract benefit level\n"
+            "Preventive\n"
+            "100% 100% 100%\n"
+            "Routine Cleanings and Fluoride Treatment\n"
+            "Restorative\n"
+            "50% - 80% 50% - 80% 50% - 80%\n"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_overview_percent(text, "Preventive"), "100%")
+        self.assertEqual(
+            imagen_row_form._dd_ins_overview_percent(text, "Restorative"), "50% - 80%"
+        )
+        # OCR of the page 1 screenshot: marker after the range, no spaces.
+        ocr_text = (
+            "Treatment type Contract benefit level\n\n"
+            "Prosthodontics; Fixed\n"
+            "50% -80% F16\n"
+            "Inlays, Onlays, Bridges\n\n"
+            "Prosthodontics; Removable\n"
+            "60% - 90%\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_overview_percent(ocr_text, "Prosthodontics"),
+            "50% - 80%",
+        )
+        # --psm 6 OCR: all three columns on one line, marker after the first.
+        psm6 = (
+            "Treatment type Contract benefit level\n"
+            "Endodontics\n"
+            "80% F17 80% 80%\n"
+            "Root Canals\n"
+            "Periodontics\n"
+            "70% F18 80% 80%\n"
+            "Gum Treatment\n"
+            "Oral & Maxillofacial Surgery\n"
+            "60% F19 80% 80%\n"
+            "Tooth Extraction\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_overview_percent(psm6, "Oral & Maxillofacial Surgery"),
+            "60%",
+        )
+        self.assertEqual(imagen_row_form._dd_ins_overview_percent(psm6, "Endodontics"), "80%")
+        self.assertEqual(imagen_row_form._dd_ins_overview_percent(psm6, "Periodontics"), "70%")
+        # Preventive listed in Maximums only (no overview table): blank.
+        self.assertEqual(
+            imagen_row_form._dd_ins_overview_percent(
+                "Maximums\nPreventive\n$2,500.00\n", "Preventive"
+            ),
+            "",
+        )
+
+    def test_dd_ins_missing_tooth_answer_from_included(self):
+        answer = imagen_row_form._dd_ins_included_answer
+        self.assertEqual(
+            answer("Benefits for prior extractions and missing teeth are included in this plan."),
+            "Yes",
+        )
+        self.assertEqual(answer("Missing teeth are not included in this plan."), "No")
+        self.assertEqual(answer("A missing tooth clause applies."), "No")
+        self.assertEqual(answer(""), "")
+
+    def test_dd_ins_waiting_periods_answer(self):
+        answer = imagen_row_form._dd_ins_waiting_periods_answer
+        self.assertEqual(
+            answer(
+                "Waiting periods\n"
+                "No waiting periods exist for the treatments included in the member's "
+                "current plan.\n"
+                "Benefit package history\n"
+            ),
+            "Yes",
+        )
+        self.assertEqual(
+            answer("Waiting periods\nMajor services: 12 months\nBenefit package history\n"),
+            "No",
+        )
+        # "waiting periods" inside a sentence is not the section heading.
+        self.assertEqual(answer("Some plans have waiting periods for ortho."), "")
+
+    def test_dd_ins_procedure_percent_from_benefits_search(self):
+        # OCR of Benefits search screenshots (sample pages 5, 9, 12).
+        ocr_text = (
+            "Benefits search\n"
+            "D020 €@ doo & vpoiso & vo21I0 & 10330 & = 10220 @\n"
+            "Delta Dental PPO Dentist F4\n"
+            "F23\n"
+            "DO120 100%\n"
+            "Contract benefit level percentage covered by Delta Dental U\n"
+            "DO140 F25 100%\n"
+            "D1351 F39 «= 1OO%\n"
+            "D4910 F5480%\n"
+            "D5110 F70 50%\n"
+        )
+        percent = imagen_row_form._dd_ins_procedure_percent
+        self.assertEqual(percent(ocr_text, "D0120"), "100%")
+        self.assertEqual(percent(ocr_text, "D0140"), "100%")
+        self.assertEqual(percent(ocr_text, "D1351"), "100%")
+        self.assertEqual(percent(ocr_text, "D4910"), "80%")
+        self.assertEqual(percent(ocr_text, "D5110"), "50%")
+        self.assertEqual(percent(ocr_text, "D0150"), "")
+        # Text-layer pages print D as 0.
+        self.assertEqual(percent("00210 100%\nContract benefit level", "D0210"), "100%")
+        # A code in a limitation sentence is not a result heading.
+        self.assertEqual(percent("either D4910 or D4346 within 80%", "D4346"), "")
+
+    def test_dd_ins_procedure_limitation_column(self):
+        # OCR word positions from sample page 5 (D0120 block).
+        page = _layout_words(
+            [
+                (40, 358, "DO120"), (542, 358, "100%"),
+                (367, 372, "Contract benefit level percentage covered by Delta Dental"),
+                (342, 380, "F91"),
+                (40, 391, "Description"), (202, 391, "Limitation"), (257, 391, "D24"),
+                (332, 391, "Service date"), (396, 391, "Age limits"), (527, 391, "Pre-approval"),
+                (40, 410, "Periodic oral evaluation"), (202, 410, "Benefit is limited to"),
+                (275, 410, "F24"),
+                (332, 410, "06/09/2026,"), (396, 410, "None"), (527, 410, "None"),
+                (40, 419, "patient"), (202, 419, "two of any oral"),
+                (332, 419, "12/05/2025,"),
+                (202, 430, "a calendar year"), (332, 430, "12/13/2024,"),
+                (332, 437, "11/16/2023,"),
+                (40, 564, "DO140"), (516, 564, "F25"), (542, 564, "100%"),
+                (40, 597, "Description"), (202, 597, "Limitation"), (332, 597, "Service date"),
+                (40, 610, "Limited oral evaluation"), (202, 610, "Benefit is limited to two"),
+                (332, 610, "None"),
+            ],
+            char_width=4.0,
+        )
+        limitation = imagen_row_form._dd_ins_procedure_limitation
+        # Search chips at the top of a Benefits search page (sample page 9)
+        # name the code before its block; they have no table.
+        chips = _layout_words(
+            [
+                (37, 298, "D1206 od D1208 od D1351 od"),
+                (37, 318, "D2950 € 03310 @"),
+                (40, 358, "D1206"), (517, 358, "F36"), (542, 358, "100%"),
+                (40, 391, "Description"), (202, 391, "Limitation"), (260, 391, "F37"),
+                (332, 391, "Service date"), (396, 391, "Age limits"),
+                (39, 410, "Topical application"), (202, 410, "Benefit is limited to two"),
+                (332, 410, "None"), (396, 410, "Child up to and not including"),
+                (202, 419, "procedures within a calendar"), (396, 419, "age 19"),
+                (40, 470, "D1208"), (542, 470, "100%"),
+            ],
+            char_width=4.0,
+        )
+        self.assertEqual(
+            limitation([chips], "D1206"),
+            "Benefit is limited to two procedures within a calendar",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_percent(
+                "D1206 od D1208 od D1351 od\nD1206 F36 100%\n", "D1206"
+            ),
+            "100%",
+        )
+        # Age limits column; a note typed below it is not the value.
+        age_page = chips + _layout_words(
+            [(527, 391, "Pre-approval"), (409, 429, "The correct age will be -1 = 18")],
+            char_width=4.0,
+        )
+        self.assertEqual(imagen_row_form._dd_ins_procedure_age_limit([age_page], "D1206"), "18")
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_age_limit([page], "D0120"), "No Age Limit"
+        )
+        self.assertEqual(
+            limitation([page], "D0120"),
+            "Benefit is limited to two of any oral a calendar year",
+        )
+        self.assertEqual(limitation([page], "D0140"), "Benefit is limited to two")
+        self.assertEqual(limitation([page], "D0150"), "")
+        # Text-layer page (sample page 6): code printed as "00210", and a
+        # code inside the Limitation column is limitation text.
+        text_page = _layout_words(
+            [
+                (40, 41, "00210"), (542, 41, "100%"),
+                (40, 75, "Description"), (202, 75, "Limitation"), (332, 75, "Service date"),
+                (40, 93, "lntraoral"), (202, 93, "Benefit is limited to either one"),
+                (332, 93, "02/04/2021,"),
+                (40, 102, "radiographic"), (202, 102, "(D0210) intraoral complete"),
+                (332, 102, "11/10/2016"),
+                (202, 111, "series, or (D0330) panoramic"),
+                (202, 120, "radiographic image within a 3"),
+                (202, 129, "year period."),
+                (40, 165, "00220"), (542, 165, "100%"),
+            ],
+            char_width=4.0,
+        )
+        self.assertEqual(
+            limitation([text_page], "D0210"),
+            "Benefit is limited to either one (D0210) intraoral complete series, "
+            "or (D0330) panoramic radiographic image within a 3 year period.",
+        )
+
+    def test_dd_ins_sealant_block_skips_typed_note(self):
+        # OCR words from sample page 9 (D1351 block). The note row starts
+        # left of the Limitation column and runs into it.
+        words = []
+        for x0, x1, top, text in [
+            (40, 71, 571, "D1351"), (533, 539, 571, "«="), (542, 572, 571, "1OO%"),
+            (40, 79, 605, "Description"), (202, 237, 605, "Limitation"), (251, 264, 605, "F40"),
+            (332, 358, 605, "Service"), (360, 375, 605, "date"), (396, 409, 605, "Age"),
+            (412, 431, 605, "limits"), (527, 570, 605, "Pre-approval"),
+            (39, 64, 623, "Sealant"), (202, 259, 623, "Benefit is limited"),
+            (271, 301, 623, "once per"), (332, 350, 623, "None"),
+            (396, 496, 623, "Child up to and not including"),
+            (202, 310, 632, "tooth within a 24 month period"), (396, 408, 632, "age"),
+            (411, 414, 632, "9"),
+            (202, 282, 641, "for teeth without caries"),
+            (409, 511, 648, "The correct age will be -1 = 8"),
+            (202, 261, 655, "Limitations apply"), (265, 278, 655, "F42"),
+            (189, 202, 674, "Th#"), (204, 424, 674, "will be under Limitation - I have attached"),
+            (40, 71, 696, "D1351"), (542, 572, 696, "100%"),
+        ]:
+            words.append({"text": text, "x0": x0, "x1": x1, "top": top, "bottom": top + 6})
+        # _layout_words would re-split widths; multi-word cells are fine as one word here.
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_limitation([words], "D1351"),
+            "Benefit is limited once per tooth within a 24 month period "
+            "for teeth without caries Limitations apply",
+        )
+        self.assertEqual(imagen_row_form._dd_ins_procedure_age_limit([words], "D1351"), "8")
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_percent("D1351 «= 1OO%\n", "D1351"), "100%"
+        )
+
+    def test_dd_ins_procedure_table_continues_on_next_page(self):
+        # Sample pages 12-13: D5110 heading at the bottom of page 12, its
+        # table at the top of page 13 after the browser print header.
+        page_12 = _layout_words(
+            [
+                (202, 679, "operative period has completed."),
+                (40, 716, "D5110"), (509, 716, "F70"), (548, 716, "50%"),
+                (371, 731, "Contract benefit level percentage"),
+                (24, 770, "https:/Awww.deltadentalins.com/provider-tools 1/2"),
+            ],
+            char_width=4.0,
+        )
+        page_13 = _layout_words(
+            [
+                (25, 17, "12/9/26, 8:46 AM Eligibility & Benefits"),
+                (40, 34, "Description"), (202, 34, "Limitation"), (332, 34, "Service date"),
+                (396, 34, "Age limits"), (526, 34, "Pre-approval"),
+                (39, 52, "Complete denture"), (202, 52, "Benefit is limited to once per"),
+                (333, 52, "None"),
+                (202, 61, "arch within a 5 year period"),
+                (31, 65, "~"),
+                (40, 97, "06010"), (548, 97, "50%"),
+            ],
+            char_width=4.0,
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_limitation([page_12, page_13], "D5110"),
+            "Benefit is limited to once per arch within a 5 year period",
+        )
+
+    def test_dd_ins_picks_block_for_member_type(self):
+        # Sample pages 6-7: two D0274 blocks, one per member group.
+        def block(top, count, group):
+            return [
+                (40, top, "00274"), (542, top, "100%"),
+                (40, top + 20, "Description"), (202, top + 20, "Limitation"),
+                (332, top + 20, "Service date"),
+                (40, top + 38, "Bitewings"), (202, top + 38, f"Benefit is limited to {count}"),
+                (202, top + 47, f"caries.For {group}"),
+            ]
+
+        page = _layout_words(
+            block(100, "two", "Dependents.") + block(200, "one", "Subscriber and Spouse."),
+            char_width=4.0,
+        )
+        limitation = imagen_row_form._dd_ins_procedure_limitation
+        self.assertEqual(
+            limitation([page], "D0274", "subscriber"),
+            "Benefit is limited to one caries.For Subscriber and Spouse.",
+        )
+        self.assertEqual(
+            limitation([page], "D0274", "dependent"),
+            "Benefit is limited to two caries.For Dependents.",
+        )
+        # Unknown member type: first block.
+        self.assertEqual(
+            limitation([page], "D0274"), "Benefit is limited to two caries.For Dependents."
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_member_type(
+                "Member type Date of birth Member ID\nSubscriber 01/16/1989 115474241401\n"
+            ),
+            "subscriber",
+        )
+
+    def test_dd_ins_comments_column_table(self):
+        # Sample page 15: D9230 has a Description | Comments table, no percent.
+        page = _layout_words(
+            [
+                (40, 248, "09230"),
+                (40, 276, "Description"), (202, 276, "Comments"),
+                (39, 294, "Administration of nitrous"),
+                (202, 294, "This procedure is not a benefit of most"),
+                (202, 303, "Delta Dental plans."),
+                (40, 330, "09310"), (547, 330, "80%"),
+                (40, 365, "Description"), (202, 365, "Limitation"),
+            ],
+            char_width=4.0,
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_column([page], "D9230", "comments", ""),
+            "This procedure is not a benefit of most Delta Dental plans.",
+        )
+        self.assertEqual(imagen_row_form._dd_ins_procedure_percent("09230\n", "D9230"), "")
+
+    def test_dash_percentage_prints_without_percent_sign(self):
+        import pdfplumber
+
+        values = {key: "x" for key in imagen_row_form.ALL_FORM_FIELD_KEYS}
+        values.update(
+            {
+                "nitrous_d9230": "-",
+                "bone_graft_d7953": "-",
+                "bone_graft_d7953_source": "columns",
+                "patient_name": "Jane Doe",
+                "pms_payer": "DD INS",
+                "appointment_date": "10/06/2026",
+            }
+        )
+        pdf_bytes = imagen_row_form.build_output_pdf_bytes(values, variant="bv")
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            rows = {}
+            for page in pdf.pages:
+                for word in page.extract_words():
+                    rows.setdefault((page.page_number, round(word["top"])), []).append(
+                        word["text"]
+                    )
+        lines = [" ".join(words) for words in rows.values()]
+        nitrous = next(line for line in lines if line.startswith("D9230 Nitrous"))
+        graft = next(line for line in lines if line.startswith("D7953 Bone Graft"))
+        self.assertIn(" - ", nitrous + " ")
+        self.assertIn(" - ", graft + " ")
+        self.assertNotIn("-%", " ".join(lines))
+
+    def test_dd_ins_procedure_comments(self):
+        # OCR words from sample page 14 (D7953 block, no table).
+        page = []
+        for x0, x1, top, text in [
+            (37, 80, 300, "D9944"), (85, 120, 300, "v7953"),
+            (40, 77, 456, "D7953"), (493, 506, 456, "F52"),
+            (39, 77, 481, "Comments"), (219, 232, 481, "F53"),
+            (39, 198, 501, "This procedure code could not be recognized."),
+            (40, 80, 537, "D8080"), (548, 572, 537, "50%"),
+            (40, 79, 570, "Description"), (202, 237, 570, "Limitation"),
+            (40, 90, 588, "Comprehensive"), (202, 260, 588, "Benefit is based"),
+        ]:
+            page.append({"text": text, "x0": x0, "x1": x1, "top": top, "bottom": top + 6})
+        comments = imagen_row_form._dd_ins_procedure_comments
+        self.assertEqual(
+            comments([page], "D7953"), "This procedure code could not be recognized."
+        )
+        # A block with a table and no Comments row has no comments.
+        self.assertEqual(comments([page], "D8080"), "")
+        self.assertEqual(imagen_row_form._dd_ins_procedure_percent("D7953 F52\n", "D7953"), "")
+
+    def test_dd_ins_quads_per_day_from_srp_limitation(self):
+        def extract(limitation):
+            with mock.patch.object(
+                imagen_row_form, "_read_pdf_text_and_words", return_value=("", [], [[]])
+            ), mock.patch.object(
+                imagen_row_form, "_ocr_image_only_pages_words", return_value=("", {})
+            ), mock.patch.object(
+                imagen_row_form,
+                "_dd_ins_procedure_limitation",
+                side_effect=lambda pages, code, member_type="": (
+                    limitation if code == "D4341" else ""
+                ),
+            ):
+                return imagen_row_form.extract_dd_ins_fields_from_pdf_bytes(b"")[1]
+
+        found = extract("No Limitation on quadrants per day. Limitations apply")
+        self.assertEqual(found["quads_allowed_one_day"], "No Limit")
+        found = extract("Benefit is limited to once per quadrant within a 24 month period.")
+        self.assertNotIn("quads_allowed_one_day", found)
+        self.assertEqual(
+            found["srp_d4341_limitations"],
+            "Benefit is limited to once per quadrant within a 24 month period.",
+        )
+
+    def test_dd_ins_age_limit_wording(self):
+        with mock.patch.object(imagen_row_form, "_dd_ins_procedure_column") as column:
+            age = imagen_row_form._dd_ins_procedure_age_limit
+            for printed, expected in [
+                ("Child up to and not including age 19 The correct age will be -1 = 18", "18"),
+                ("Child up to and not including agel6", ""),
+                ("Child up to age 16", "16"),
+                ("None", "No Age Limit"),
+                ("Adults only", "Adults only"),
+                ("", ""),
+            ]:
+                column.return_value = printed
+                if expected == "":
+                    if printed:
+                        # OCR glued "age16" ("agel6") is kept as printed.
+                        self.assertEqual(age([], "D1351"), printed)
+                    else:
+                        self.assertEqual(age([], "D1351"), "")
+                    continue
+                self.assertEqual(age([], "D1206"), expected)
+
+    def test_dd_ins_fix_garbled_codes_in_limitation(self):
+        fix = imagen_row_form._dd_ins_fix_codes
+        self.assertEqual(
+            fix("within a calendar year for codes DlllO, Dll20, D4346, and 04355."),
+            "within a calendar year for codes D1110, D1120, D4346, and D4355.",
+        )
+        self.assertEqual(fix("(D0210) in less than 6 months"), "(D0210) in less than 6 months")
+        # Dates, money and percents are left alone.
+        self.assertEqual(
+            fix("06/09/2026, $2,500.00 and 10000% and 1.01110"),
+            "06/09/2026, $2,500.00 and 10000% and 1.01110",
+        )
+
+    def test_dd_ins_fmx_pano_shared_from_limitation(self):
+        shared = imagen_row_form._dd_ins_fmx_pano_shared
+        self.assertEqual(
+            shared(
+                "Benefit is limited to either one (D0210) intraoral complete series, "
+                "or (D0330) panoramic radiographic image within a 3 year period."
+            ),
+            "Yes",
+        )
+        self.assertEqual(
+            shared("Benefit is limited to one (D0210) intraoral complete series."), "No"
+        )
+        self.assertEqual(shared(""), "")
+
+    def test_dd_ins_ortho_lifetime_maximum_row(self):
+        text = (
+            "Maximums\nType Treatment type Network Amount Used Remaining\n"
+            "Calendar Individual Maximum Diagnostic Delta Dental PPO Dentist "
+            "$2,500.00 $109.00 $2,391.00\n"
+            "Lifetime Individual Maximum Orthodontics Delta Dental PPO Dentist "
+            "$1,500.00 $250.00 $1,250.00\n"
+        )
+        amount = imagen_row_form._dd_ins_ortho_maximum_amount
+        self.assertEqual(amount(text, "amount"), "$1,500.00")
+        self.assertEqual(amount(text, "remaining"), "$1,250.00")
+        self.assertEqual(amount("Calendar Individual Maximum $1.00 $0.00 $1.00"), "")
+
+    def test_dd_ins_service_history_latest_date_per_code(self):
+        columns = {
+            "D0120": "06/09/2026, 12/05/2025, 12/13/2024",
+            "D0140": "None",
+            "D0150": "11/10/2016",
+            "D1110": "12/05/2025, 06/09/2026",
+            "D1120": "None Member eligibility 07/18/2016 present",
+            "D1206": "None",
+            "D1208": "None",
+        }
+        with mock.patch.object(
+            imagen_row_form,
+            "_dd_ins_procedure_column",
+            lambda pages, code, header, next_header, member_type="": columns.get(code, ""),
+        ):
+            history = imagen_row_form._dd_ins_service_history
+            self.assertEqual(
+                history([], ("D0120", "D0140", "D0150"), "No History"),
+                "Last DOS D0120 06/09/2026, Last DOS D0150 11/10/2016",
+            )
+            self.assertEqual(
+                history([], ("D1110", "D1120"), "No Prophy"), "Last DOS 06/09/2026"
+            )
+            self.assertEqual(history([], ("D1206", "D1208"), "No Fluoride"), "No Fluoride")
+            self.assertEqual(history([], ("D0274",), "No Bitewings"), "")
+
+    def test_dd_ins_procedure_subtext_under_percentage(self):
+        text = (
+            "D8080 F86 50%\n"
+            "Contract benefit level percentage covered by Delta Dental U\n"
+            "F90\n"
+            "Description Limitation Service date Age limits Pre-approval\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_subtext(text, "D8080"),
+            "Contract benefit level percentage covered by Delta Dental",
+        )
+        self.assertEqual(imagen_row_form._dd_ins_procedure_subtext(text, "D8090"), "")
 
     def test_dd_ins_payer_id_from_claim_payer_id(self):
         self.assertEqual(

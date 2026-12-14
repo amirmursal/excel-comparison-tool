@@ -1733,6 +1733,9 @@ _ORTHO_DETAIL_KEYS = (
 
 def _display_coverage(value):
     """A category coverage of 0 means the benefit is not covered."""
+    if str(value or "").strip() == "-":
+        # No percentage in the PDF (DD INS); cleaning would drop the dash.
+        return "-"
     text = _clean_extracted(value)
     bare = text[:-1].strip() if text.endswith("%") else text
     if bare == "0":
@@ -2194,7 +2197,7 @@ _OCR_MAX_PAGES = 3
 
 
 def _ocr_image_only_pages_text(
-    pdf_bytes, page_word_lists, max_pages=_OCR_MAX_PAGES, from_start=False
+    pdf_bytes, page_word_lists, max_pages=_OCR_MAX_PAGES, from_start=False, config=""
 ):
     """OCR text of pages that are only a picture (no text layer).
 
@@ -2223,10 +2226,70 @@ def _ocr_image_only_pages_text(
             chosen = image_pages[:max_pages] if from_start else image_pages[-max_pages:]
             for page in chosen:
                 image = page.to_image(resolution=300).original
-                texts.append(pytesseract.image_to_string(image) or "")
+                texts.append(pytesseract.image_to_string(image, config=config) or "")
     except Exception:
         return "\n".join(texts)
     return "\n".join(texts)
+
+
+_OCR_RESOLUTION = 300
+
+
+def _ocr_image_only_pages_words(pdf_bytes, page_word_lists, max_pages, config=""):
+    """OCR of the first image-only pages as (text, {page_index: words}).
+
+    Words use the pdfplumber shape (text, x0, x1, top, bottom) in PDF
+    points, so layout readers work on screenshots too. The text is rebuilt
+    from Tesseract's lines. Returns ("", {}) when Tesseract is missing or
+    OCR fails.
+    """
+    candidates = [i for i, words in enumerate(page_word_lists or []) if not words]
+    if not candidates:
+        return "", {}
+    try:
+        import pdfplumber
+        import pytesseract
+    except ImportError:
+        return "", {}
+    scale = 72.0 / _OCR_RESOLUTION
+    texts = []
+    pages = {}
+    try:
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            chosen = [
+                i
+                for i in candidates
+                if i < len(pdf.pages) and pdf.pages[i].images
+            ][:max_pages]
+            for page_index in chosen:
+                image = pdf.pages[page_index].to_image(resolution=_OCR_RESOLUTION).original
+                data = pytesseract.image_to_data(
+                    image, config=config, output_type=pytesseract.Output.DICT
+                )
+                words = []
+                lines = {}
+                for n, raw in enumerate(data.get("text") or []):
+                    token = str(raw or "").strip()
+                    if not token:
+                        continue
+                    left = float(data["left"][n]) * scale
+                    top = float(data["top"][n]) * scale
+                    words.append(
+                        {
+                            "text": token,
+                            "x0": left,
+                            "x1": left + float(data["width"][n]) * scale,
+                            "top": top,
+                            "bottom": top + float(data["height"][n]) * scale,
+                        }
+                    )
+                    line_key = (data["block_num"][n], data["par_num"][n], data["line_num"][n])
+                    lines.setdefault(line_key, []).append(token)
+                pages[page_index] = words
+                texts.append("\n".join(" ".join(tokens) for tokens in lines.values()))
+    except Exception:
+        return "\n".join(texts), pages
+    return "\n".join(texts), pages
 
 
 def _metlife_with_next_page(page_word_lists):
@@ -4956,6 +5019,602 @@ def _dd_ins_member_eligibility_start(text):
     return ""
 
 
+def _dd_ins_code_token_re(code):
+    """Regex for a procedure code as printed or OCR'd at the start of a line.
+
+    "D0120" can come out as "DO120" (letter O), "D0I20", or "00120" (the
+    text layer of later pages prints D as 0).
+    """
+    code = str(code or "").strip().upper()
+    lookalike = {"0": "[0Oo]", "1": "[1Il|]", "5": "[5S]", "8": "[8B]"}
+    digits = "".join(lookalike.get(char, re.escape(char)) for char in code[1:])
+    return re.compile(rf"^\s*[D0O]{digits}\b")
+
+
+def _dd_ins_percent_after_code(rest):
+    """Percentage after a code, skipping F-markers ("F23", "F5480%")."""
+    rest = str(rest or "").replace("O", "0").replace("o", "0")
+    for token in rest.split():
+        glued = re.fullmatch(r"F(\d{3,5})%", token)
+        if glued:
+            # Marker run into the percent: F54 + 80%, F39 + 100%.
+            digits = glued.group(1)
+            if digits.endswith("100"):
+                return "100%"
+            return f"{int(digits[-2:])}%"
+        if re.fullmatch(r"F\d{1,3}\.?", token):
+            continue
+        match = re.fullmatch(r"(\d{1,3})%", token.strip(".,:;«=»"))
+        if match and int(match.group(1)) <= 100:
+            return f"{int(match.group(1))}%"
+    return ""
+
+
+def _dd_ins_procedure_percent(text, code):
+    """Contract benefit percentage for a procedure in Benefits search.
+
+        D0120 100%
+        Contract benefit level percentage covered by Delta Dental
+
+    gives "100%" for "D0120". The percentage is on the code's own line; the
+    first such line wins.
+    """
+    code_re = _dd_ins_code_token_re(code)
+    for line in str(text or "").splitlines():
+        match = code_re.match(line)
+        if not match:
+            continue
+        percent = _dd_ins_percent_after_code(line[match.end():])
+        if percent:
+            return percent
+    return ""
+
+
+def _dd_ins_procedure_subtext(text, code):
+    """Text printed under a procedure's percentage in Benefits search.
+
+        D8080 50%
+        Contract benefit level percentage covered by Delta Dental ¹
+
+    gives "Contract benefit level percentage covered by Delta Dental". The
+    footnote mark (OCR reads it as "1", "U", "'" ...) and F-markers are
+    dropped.
+    """
+    code_re = _dd_ins_code_token_re(code)
+    lines = str(text or "").splitlines()
+    for index, line in enumerate(lines):
+        match = code_re.match(line)
+        if not match or not _dd_ins_percent_after_code(line[match.end():]):
+            continue
+        for following in lines[index + 1:index + 4]:
+            words = [
+                word for word in following.split()
+                if not re.fullmatch(r"F\d{1,3}\.?", word)
+            ]
+            if words and len(words[-1]) == 1 and len(words) > 1:
+                words = words[:-1]
+            cleaned = " ".join(words).strip(" .,:;")
+            if cleaned:
+                return cleaned
+        return ""
+    return ""
+
+
+_DD_INS_ANY_CODE_RE = re.compile(r"^[D0O][0-9OoIl|]{4}\]?$")
+# A procedure code inside limitation text, as the text layer garbles it:
+# "DlllO" (D1110), "Dll20" (D1120), "04355" (D4355).
+_DD_INS_GARBLED_CODE_RE = re.compile(r"(?<![\w/$.,])[D0]([0-9OoIl]{4})(?![\w/%])")
+_DD_INS_CODE_DIGITS = str.maketrans("OoIl", "0011")
+
+
+def _dd_ins_fix_codes(text):
+    """Restore procedure codes the PDF text layer misprinted.
+
+    A five-character word starting with D or 0 whose rest is digits or the
+    look-alikes O/I/l becomes "D" plus four digits.
+    """
+    return _DD_INS_GARBLED_CODE_RE.sub(
+        lambda match: "D" + match.group(1).translate(_DD_INS_CODE_DIGITS),
+        str(text or ""),
+    )
+
+
+def _dd_ins_procedure_limitation(page_word_lists, code, member_type=""):
+    """Limitation column text for a procedure in Benefits search.
+
+        D0120                                              100%
+        Description        Limitation              Service date  Age limits
+        Periodic oral ...  Benefit is limited to   06/09/2026,   None
+        patient oral ...   two of any oral ...     12/05/2025,
+                           a calendar year         12/13/2024,
+
+    gives "Benefit is limited to two of any oral evaluation procedure within
+    a calendar year".
+    """
+    return _dd_ins_fix_codes(
+        _dd_ins_procedure_column(
+            page_word_lists, code, "limitation", "service", member_type
+        )
+    )
+
+
+def _dd_ins_procedure_comments(page_word_lists, code):
+    """Comments text under a procedure in Benefits search.
+
+        D7953
+        Comments
+        This procedure code could not be recognized.
+
+    gives "This procedure code could not be recognized.". Reading stops at
+    the next procedure code, a column header, or the page footer.
+    """
+    code_re = _dd_ins_code_token_re(code)
+    for words in page_word_lists or []:
+        rows = [
+            sorted(row, key=lambda w: float(w.get("x0", 0)))
+            for row in _cluster_word_rows(words)
+        ]
+        for index, row in enumerate(rows):
+            if not code_re.match(str(row[0].get("text") or "")):
+                continue
+            parts = None
+            for later in rows[index + 1:]:
+                first = str(later[0].get("text") or "")
+                row_text = " ".join(
+                    str(w.get("text") or "")
+                    for w in later
+                    if not re.fullmatch(r"F\d{1,3}\.?", str(w.get("text") or ""))
+                )
+                if (
+                    _DD_INS_ANY_CODE_RE.match(first)
+                    or re.match(r"description\b|contract\s+benefit", row_text, re.IGNORECASE)
+                    or _DD_INS_PRINT_ROW_RE.match(row_text)
+                ):
+                    break
+                if parts is None:
+                    comment = re.match(r"comments?\b\s*:?\s*(.*)", row_text, re.IGNORECASE)
+                    if comment:
+                        parts = [comment.group(1)] if comment.group(1) else []
+                    continue
+                parts.append(row_text)
+            comment_text = _clean_extracted(" ".join(parts or []))
+            if comment_text:
+                return _dd_ins_fix_codes(comment_text)
+    return ""
+
+
+def _dd_ins_procedure_age_limit(page_word_lists, code, member_type=""):
+    """Age limits column for a procedure, as the form's age value.
+
+    "Child up to and not including age 19" gives "18" (the last covered
+    age). "Child up to age 16" / "through age 16" gives "16". "None" gives
+    "No Age Limit". Other wording is kept as printed.
+    """
+    value = _dd_ins_procedure_column(
+        page_word_lists, code, "age", "pre-approval", member_type
+    )
+    if not value:
+        return ""
+    below = re.search(r"\bnot\s+including\s+age\s*(\d{1,2})\b", value, re.IGNORECASE)
+    if below:
+        return str(int(below.group(1)) - 1)
+    through = re.search(r"\b(?:up\s+to|through)\s+age\s*(\d{1,2})\b", value, re.IGNORECASE)
+    if through:
+        return through.group(1)
+    if re.match(r"none\b", value, re.IGNORECASE):
+        return "No Age Limit"
+    return value
+
+
+def _dd_ins_last_service_date(page_word_lists, code, member_type=""):
+    """Most recent date in a procedure's Service date column.
+
+    Returns (status, date): ("date", "06/09/2026"), ("none", "") when the
+    column says "None", or ("", "") when the code or column is not found.
+    """
+    value = _dd_ins_procedure_column(
+        page_word_lists, code, "service", "age", member_type
+    )
+    if not value:
+        return "", ""
+    dates = []
+    for month, day, year in re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", value):
+        dates.append((int(year), int(month), int(day)))
+    if dates and not re.match(r"none\b", value, re.IGNORECASE):
+        year, month, day = max(dates)
+        return "date", f"{month:02d}/{day:02d}/{year}"
+    if re.match(r"none\b", value, re.IGNORECASE):
+        return "none", ""
+    return "", ""
+
+
+def _dd_ins_service_history(page_word_lists, codes, empty_label, member_type=""):
+    """History field from the Service date column of one or more codes.
+
+    The latest date per code, in the MetLife output style: one code with a
+    date gives "Last DOS 06/09/2026"; several give "Last DOS D0120
+    06/09/2026, Last DOS D0150 11/10/2016". Codes whose Service date is
+    "None" are left out; all "None" gives empty_label.
+    """
+    seen = False
+    found = []
+    for code in codes:
+        status, date = _dd_ins_last_service_date(page_word_lists, code, member_type)
+        if not status:
+            continue
+        seen = True
+        if status == "date":
+            found.append((code, date))
+    if not seen:
+        return ""
+    if not found:
+        return empty_label
+    if len({date for _code, date in found}) == 1:
+        return "Last DOS " + found[0][1]
+    return ", ".join("Last DOS %s %s" % (code, date) for code, date in found)
+
+
+def _dd_ins_member_type(text):
+    """Member type on the member table row ("Subscriber 01/16/1989 ...")."""
+    match = re.search(
+        r"^\s*(Subscriber|Spouse|Dependent|Child)\b\s+\d{1,2}/\d{1,2}/\d{4}",
+        str(text or ""),
+        re.IGNORECASE | re.MULTILINE,
+    )
+    return match.group(1).lower() if match else ""
+
+
+def _dd_ins_block_fits_member(block_text, member_type):
+    """False when a block is written for a different member group.
+
+    Some codes have one block "For Subscriber and Spouse" and another "For
+    Dependents". A block naming neither group fits everyone.
+    """
+    if not member_type:
+        return True
+    names_dependents = re.search(r"\bfor\s+dependents?\b", block_text, re.IGNORECASE)
+    names_adults = re.search(r"\bfor\s+subscriber\b", block_text, re.IGNORECASE)
+    if member_type in {"dependent", "child"}:
+        return not (names_adults and not names_dependents)
+    return not (names_dependents and not names_adults)
+
+
+def _dd_ins_procedure_column(page_word_lists, code, header, next_header, member_type=""):
+    """Text of one column in a procedure's Benefits search table.
+
+    The table header row reads "Description | Limitation | Service date |
+    Age limits | Pre-approval". Words from the header word `header` up to
+    the header word `next_header` are read until the next procedure code or
+    "Comments". F-markers drawn on the screenshot are skipped. The first
+    block for the code that has this table wins.
+
+    A block can start at the bottom of one page and continue on the next
+    (heading on page 12, table on page 13), so rows run across pages and the
+    browser print header/footer rows are skipped.
+
+    When a code has blocks for different member groups ("For Subscriber and
+    Spouse" / "For Dependents"), the block for member_type is used.
+    """
+    blocks = _dd_ins_procedure_column_blocks(page_word_lists, code, header, next_header)
+    for block in blocks:
+        if _dd_ins_block_fits_member(block, member_type):
+            return block
+    return blocks[0] if blocks else ""
+
+
+def _dd_ins_procedure_column_blocks(page_word_lists, code, header, next_header):
+    """Column text of every block for a code, in page order."""
+    found = []
+    code_re = _dd_ins_code_token_re(code)
+    rows = [
+        sorted(row, key=lambda w: float(w.get("x0", 0)))
+        for words in page_word_lists or []
+        for row in _cluster_word_rows(words)
+    ]
+    for index, row in enumerate(rows):
+        if not code_re.match(str(row[0].get("text") or "")):
+            continue
+        columns = None
+        parts = []
+        for later in rows[index + 1:]:
+            tokens = [_word_token(word) for word in later]
+            first = str(later[0].get("text") or "")
+            row_text = " ".join(str(w.get("text") or "") for w in later)
+            if _DD_INS_PRINT_ROW_RE.match(row_text):
+                continue
+            is_header = header in tokens and "description" in tokens
+            if columns is None:
+                if is_header:
+                    start = later[tokens.index(header)]
+                    end = next(
+                        (w for w in later if _word_token(w) == next_header), None
+                    )
+                    columns = (
+                        float(start.get("x0", 0)),
+                        float(end.get("x0", 0)) if end else float("inf"),
+                    )
+                elif _DD_INS_ANY_CODE_RE.match(first):
+                    break
+                continue
+            if is_header:
+                continue
+            if (
+                _DD_INS_ANY_CODE_RE.match(first)
+                or re.match(r"comments\b|contract\s+benefit", row_text, re.IGNORECASE)
+            ):
+                break
+            left, right = columns
+            if any(
+                float(word.get("x0", 0)) < left - 4 < float(word.get("x1", 0)) + 2
+                for word in later
+            ):
+                # Text running across the column edge is not table text
+                # (a note typed onto the screenshot); table cells keep
+                # inside their columns.
+                continue
+            parts.extend(
+                str(word.get("text") or "")
+                for word in later
+                if left - 4 <= float(word.get("x0", 0)) < right - 4
+                and not re.fullmatch(r"F\d{1,3}\.?", str(word.get("text") or ""))
+            )
+        column_text = _clean_extracted(" ".join(parts))
+        if column_text:
+            found.append(column_text)
+    return found
+
+
+def _dd_ins_fmx_pano_shared(limitation):
+    """Yes when the FMX limitation names both D0210 and D0330, else No.
+
+    "Benefit is limited to either one (D0210) intraoral complete series, or
+    (D0330) panoramic ..." gives Yes. No limitation text gives blank.
+    """
+    limitation = str(limitation or "")
+    if not limitation.strip():
+        return ""
+    has_fmx = re.search(r"\bD0210\b", limitation, re.IGNORECASE)
+    has_pano = re.search(r"\bD0330\b", limitation, re.IGNORECASE)
+    return "Yes" if has_fmx and has_pano else "No"
+
+
+def _dd_ins_included_answer(description):
+    """Yes when a Plan provisions description says "included", else No.
+
+    "Benefits for prior extractions and missing teeth are included in this
+    plan." gives Yes. "not included" gives No. A blank description stays
+    blank so the user fills it in.
+    """
+    description = str(description or "").strip()
+    if not description:
+        return ""
+    if re.search(r"\bnot\s+included\b", description, re.IGNORECASE):
+        return "No"
+    return "Yes" if re.search(r"\bincluded\b", description, re.IGNORECASE) else "No"
+
+
+def _dd_ins_waiting_periods_answer(text):
+    """Answer for Waiting Periods from the "Waiting periods" section.
+
+    As mapped by the BV team: "No waiting periods exist for the treatments
+    ..." gives "Yes", any other section text gives "No". No section gives
+    blank.
+    """
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    for index, line in enumerate(lines):
+        if not re.fullmatch(r"waiting\s+periods?\s*:?", line, re.IGNORECASE):
+            continue
+        section = []
+        for value in lines[index + 1:index + 8]:
+            if re.match(r"benefit\s+package\s+history\b|https?://", value, re.IGNORECASE):
+                break
+            if value:
+                section.append(value)
+        if not section:
+            continue
+        joined = " ".join(section)
+        return "Yes" if re.search(r"no\s+waiting\s+periods?", joined, re.IGNORECASE) else "No"
+    return ""
+
+
+def _dd_ins_maximums_period(text):
+    """Calendar or Fiscal Year from the "Calendar Individual Maximum" Type.
+
+    That Type entry reads "Calendar Individual Maximum ... Accumulation
+    period for this program (1/1/2026 - 12/31/2026)". The dates in the
+    brackets become "01/01 - 12/31", the format the other PDF sources use.
+    Only brackets before the next Type entry (Lifetime / Family Maximum) or
+    the Deductibles section count.
+    """
+    compact = re.sub(r"\s+", " ", str(text or ""))
+    section = re.search(
+        r"\b(?:Calendar|Calender|Fiscal|Benefit|Contract|Plan)\s+Individual\s+Maximum\b"
+        r"(.*?)(?=\b(?:Lifetime|Calendar|Calender|Fiscal)\s+(?:Individual|Family)\s+"
+        r"(?:Maximum|Deductible)\b|\bDeductibles\b|$)",
+        compact,
+        re.IGNORECASE,
+    )
+    if not section:
+        return ""
+    period = re.search(
+        r"\(\s*(\d{1,2})/(\d{1,2})/\d{2,4}\s*[-–]\s*(\d{1,2})/(\d{1,2})/\d{2,4}\s*\)",
+        section.group(1),
+    )
+    if not period:
+        return ""
+    start_month, start_day, end_month, end_day = (int(part) for part in period.groups())
+    return f"{start_month:02d}/{start_day:02d} - {end_month:02d}/{end_day:02d}"
+
+
+_DD_INS_MONEY_COLUMNS = ("amount", "used", "remaining")
+
+
+def _dd_ins_period_row_amount(text, row_kind, column="amount"):
+    """Amount, Used or Remaining on a "Calendar <Individual|Family> <kind>" row.
+
+    "Calendar Individual Maximum Diagnostic Delta Dental PPO Dentist
+    $2,500.00 $109.00 $2,391.00" gives "$2,500.00" for Amount and
+    "$2,391.00" for Remaining. row_kind is e.g. "Individual Maximum" or
+    "Individual Deductible". A fiscal plan prints "Fiscal ..."; Lifetime
+    (ortho) rows are not used.
+    """
+    compact = re.sub(r"\s+", " ", str(text or ""))
+    kind = r"\s+".join(re.escape(part) for part in row_kind.split())
+    prefix = rf"\b(?:Calendar|Calender|Fiscal|Benefit|Contract|Plan)\s+{kind}\b"
+    match = re.search(
+        rf"{prefix}[^$]{{0,200}}?({_MONEY_AMOUNT})\s+({_MONEY_AMOUNT})\s+({_MONEY_AMOUNT})",
+        compact,
+        re.IGNORECASE,
+    )
+    if match:
+        return match.group(_DD_INS_MONEY_COLUMNS.index(column) + 1)
+    if column != "amount":
+        return ""
+    # Amount alone when Used/Remaining are not printed on the row.
+    match = re.search(rf"{prefix}[^$]{{0,200}}?({_MONEY_AMOUNT})", compact, re.IGNORECASE)
+    return match.group(1) if match else ""
+
+
+def _dd_ins_ortho_maximum_amount(text, column="amount"):
+    """Amount, Used or Remaining on the Maximums row whose Treatment type is
+    Orthodontics.
+
+    "Lifetime Individual Maximum Orthodontics Delta Dental PPO Dentist
+    $2,500.00 $0.00 $2,500.00" gives "$2,500.00" for Amount and Remaining.
+    """
+    compact = re.sub(r"\s+", " ", str(text or ""))
+    match = re.search(
+        r"\bIndividual\s+Maximum\s+Orthodontics?\b[^$]{0,200}?"
+        rf"({_MONEY_AMOUNT})\s+({_MONEY_AMOUNT})\s+({_MONEY_AMOUNT})",
+        compact,
+        re.IGNORECASE,
+    )
+    if not match:
+        return ""
+    return match.group(_DD_INS_MONEY_COLUMNS.index(column) + 1)
+
+
+def _dd_ins_individual_maximum(text, column="amount"):
+    """Amount/Used/Remaining on the "Calendar Individual Maximum" row."""
+    return _dd_ins_period_row_amount(text, "Individual Maximum", column)
+
+
+def _dd_ins_individual_deductible(text, column="amount"):
+    """Amount/Used/Remaining on the "Calendar Individual Deductible" row."""
+    return _dd_ins_period_row_amount(text, "Individual Deductible", column)
+
+
+_DD_INS_TYPE_ROW_RE = re.compile(
+    r"^(?:Calendar|Calender|Fiscal|Lifetime|Benefit|Contract|Plan)\s+"
+    r"(?:Individual|Family)\s+(?:Deductible|Maximum)\b",
+    re.IGNORECASE,
+)
+_DD_INS_PRINT_ROW_RE = re.compile(
+    r"\s*(https?://|\d{1,2}/\d{1,2}/\d{2,4},\s*\d{1,2}:\d{2})", re.IGNORECASE
+)
+
+
+def _dd_ins_treatment_types(page_word_lists, type_prefix):
+    """Treatment type names listed for one Type row, joined with ", ".
+
+    Maximums/Deductibles tables have columns Type | Treatment type | Network
+    | Amount | Used | Remaining. One Type ("Calendar Family Deductible")
+    lists many treatment types, one per line, and the list can continue on
+    the next page (after the print header and a repeated column header).
+    Reading stops at the next Type row or at text left of the Type column.
+    """
+    rows = []  # (top, words) across pages, tops shifted so pages stay in order
+    offset = 0.0
+    for words in page_word_lists or []:
+        page_rows = _cluster_word_rows(words)
+        for row in page_rows:
+            top = offset + min(float(word.get("top", 0)) for word in row)
+            rows.append((top, sorted(row, key=lambda w: float(w.get("x0", 0)))))
+        if page_rows:
+            offset += max(float(word.get("top", 0)) for word in words) + 8
+    prefix_re = re.compile(
+        r"^" + r"\s+".join(re.escape(part) for part in type_prefix.split()) + r"\b",
+        re.IGNORECASE,
+    )
+    columns = None  # (type_x, treatment_x, network_x)
+    names = []
+    reading = False
+    for _top, row in rows:
+        tokens = [_word_token(word) for word in row]
+        if {"type", "treatment", "network", "amount"} <= set(tokens):
+            # Column header (repeated on each page of the table).
+            columns = (
+                float(row[tokens.index("type")].get("x0", 0)),
+                float(row[tokens.index("treatment")].get("x0", 0)),
+                float(row[tokens.index("network")].get("x0", 0)),
+            )
+            continue
+        row_text = " ".join(str(word.get("text") or "") for word in row)
+        if _DD_INS_PRINT_ROW_RE.match(row_text) or columns is None:
+            continue
+        type_x, treatment_x, network_x = columns
+        type_text = " ".join(
+            str(word.get("text") or "")
+            for word in row
+            if float(word.get("x0", 0)) < treatment_x - 5
+        )
+        if reading and (
+            _DD_INS_TYPE_ROW_RE.match(type_text)
+            or float(row[0].get("x0", 0)) < type_x - 4
+        ):
+            break
+        if not reading:
+            if not prefix_re.match(type_text):
+                continue
+            reading = True
+        name = " ".join(
+            str(word.get("text") or "")
+            for word in row
+            if treatment_x - 5 <= float(word.get("x0", 0)) < network_x - 5
+        )
+        name = _clean_extracted(name)
+        if name:
+            names.append(name)
+    return ", ".join(names)
+
+
+_DD_INS_PERCENT_RE = re.compile(r"^(\d{1,3}%(?:\s*[-–]\s*\d{1,3}%)?)")
+
+
+def _dd_ins_overview_percent(text, treatment_type):
+    """First Contract benefit level (PPO column) for a Benefits overview row.
+
+        Treatment type   Contract benefit level
+        Preventive
+        100% 100% 100%           <- PPO, Premier, Non-Delta
+        Routine Cleanings and Fluoride Treatment
+
+    gives "100%" for "Preventive". A range prints as "50% - 80%". Rows are
+    only read after a "Contract benefit level" header, and the percent line
+    must follow the treatment type, so the same word in other tables
+    (Maximums, Deductibles) is not used.
+    """
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    name_re = re.compile(
+        r"^" + r"\s+".join(re.escape(part) for part in treatment_type.split()) + r"\b",
+        re.IGNORECASE,
+    )
+    in_table = False
+    for index, line in enumerate(lines):
+        if re.search(r"\bcontract\s+benefit\s+level\b", line, re.IGNORECASE):
+            in_table = True
+            continue
+        if not in_table or not name_re.match(line):
+            continue
+        following = [value for value in lines[index + 1:index + 4] if value]
+        for value in following[:2]:
+            value = _DD_INS_MARKER_RE.sub(" ", value).strip()
+            match = _DD_INS_PERCENT_RE.match(value)
+            if match:
+                return re.sub(r"\s*[-–]\s*", " - ", match.group(1))
+    return ""
+
+
 _DD_INS_MARKER_RE = re.compile(r"(?:^|\s)F\d{1,3}(?=\s|$)")
 
 
@@ -4965,8 +5624,10 @@ def _dd_ins_benefits_overview_network(text):
         Treatment type   Contract benefit level
                          Delta Dental PPO Dentist   Delta Dental Premier Dentist ...
 
-    gives "Delta Dental PPO Dentist". When OCR puts the network columns on
-    one line, only the first column (through "Dentist") is kept.
+    gives "Delta Dental PPO Dentist". OCR can put the network columns on
+    one line, or lift the taller "Non-Delta Dental Dentist (Benefits based
+    on contract allowance)" header above the others. Non-Delta is always
+    the last column, so the first other "... Dentist" name is used.
     """
     lines = [line.strip() for line in str(text or "").splitlines()]
     in_overview = False
@@ -4978,16 +5639,32 @@ def _dd_ins_benefits_overview_network(text):
             r"\bcontract\s+benefit\s+level\b", line, re.IGNORECASE
         ):
             continue
+        names = []
+        first_text = ""
         for value in lines[index + 1:index + 6]:
             value = _DD_INS_MARKER_RE.sub(" ", value).strip()
             if not value:
                 continue
-            first_column = re.match(r".*?\bdentist\b", value, re.IGNORECASE)
-            if first_column:
-                value = first_column.group(0)
-            return _clean_extracted(value)
+            if _DD_INS_PERCENT_RE.match(value):
+                break
+            first_text = first_text or value
+            names.extend(
+                name.strip()
+                for name in re.findall(r".*?\bdentist\b", value, re.IGNORECASE)
+            )
+        for name in names:
+            if not re.match(r"non[-\s]?delta\b", name, re.IGNORECASE):
+                return _clean_extracted(name)
+        if names:
+            return _clean_extracted(names[0])
+        if first_text:
+            return _clean_extracted(first_text)
     return ""
 
+
+# Screenshot pages to OCR: page 1 plus the first page of each Benefits search
+# printout (4 more in the sample). About 0.6s each.
+_DD_INS_OCR_MAX_PAGES = 8
 
 # Fields from the page 1 screenshot (member header and Benefits overview).
 # _override_pms_subscriber_id: Member ID replaces the link Subscriber ID.
@@ -5019,19 +5696,315 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     cob_rule = _metlife_provision_value(page_word_lists, "cob rule")
     if cob_rule:
         found["coordination_of_benefits"] = cob_rule
-    # The member header on page 1 is a screenshot. Read it from the text
-    # layer first and OCR the first image-only page once if anything is missing.
+    missing_tooth = _dd_ins_included_answer(
+        _metlife_provision_value(page_word_lists, "missing tooth coverage")
+    )
+    if missing_tooth:
+        found["missing_tooth_clause"] = missing_tooth
+    waiting = _dd_ins_waiting_periods_answer(text)
+    if waiting:
+        found["waiting_periods"] = waiting
+    benefit_year = _dd_ins_maximums_period(text)
+    if benefit_year:
+        found["calendar_or_fiscal_year"] = benefit_year
+    annual_max = _dd_ins_individual_maximum(text)
+    if annual_max:
+        found["annual_max_amount"] = annual_max
+    max_remaining = _dd_ins_individual_maximum(text, "remaining")
+    if max_remaining:
+        found["annual_max_remaining"] = max_remaining
+    individual_deductible = _dd_ins_individual_deductible(text)
+    if individual_deductible:
+        found["individual_deductible"] = individual_deductible
+    deductible_remaining = _dd_ins_individual_deductible(text, "remaining")
+    if deductible_remaining:
+        found["individual_deductible_met"] = deductible_remaining
+    family_deductible = _dd_ins_period_row_amount(text, "Family Deductible")
+    if family_deductible:
+        found["family_deductible"] = family_deductible
+    family_remaining = _dd_ins_period_row_amount(text, "Family Deductible", "remaining")
+    if family_remaining:
+        found["family_deductible_met"] = family_remaining
+    deductible_applies = _dd_ins_treatment_types(
+        page_word_lists, "Calendar Family Deductible"
+    ) or _dd_ins_treatment_types(page_word_lists, "Fiscal Family Deductible")
+    if deductible_applies:
+        found["deductible_applies_to"] = deductible_applies
+    # Yes when Preventive is a Treatment type of the Calendar Individual
+    # Maximum row (Maximums section), as MetLife answers it.
+    max_types = _dd_ins_treatment_types(
+        page_word_lists, "Calendar Individual Maximum"
+    ) or _dd_ins_treatment_types(page_word_lists, "Fiscal Individual Maximum")
+    if max_types:
+        found["preventative_subject_to_annual_max"] = (
+            "Yes" if re.search(r"\bpreventi?v", max_types, re.IGNORECASE) else "No"
+        )
+    # Page 1 (member header, Benefits overview) and the first page of each
+    # Benefits search printout are screenshots. OCR them once, in page order.
+    # --psm 6 reads a screenshot as one block of rows; the default page mode
+    # misread "80%" as "go%" in the Benefits overview table.
+    ocr_text, ocr_pages = _ocr_image_only_pages_words(
+        pdf_bytes, page_word_lists, _DD_INS_OCR_MAX_PAGES, config="--psm 6"
+    )
+    # Text pages plus OCR'd screenshot pages, in page order, for layout readers.
+    layout_pages = [
+        ocr_pages.get(index, words) for index, words in enumerate(page_word_lists)
+    ]
     header_readers = _DD_INS_HEADER_READERS
     header = {key: reader(text) for key, reader in header_readers}
-    if not all(header.values()):
-        ocr_text = _ocr_image_only_pages_text(
-            pdf_bytes, page_word_lists, max_pages=1, from_start=True
-        )
-        for key, reader in header_readers:
-            header[key] = header[key] or reader(ocr_text)
-        text = "\n".join(part for part in (ocr_text, text) if part)
+    for key, reader in header_readers:
+        header[key] = header[key] or reader(ocr_text)
+    text = "\n".join(part for part in (ocr_text, text) if part)
+    # Subscriber / Spouse / Dependent: picks the matching Benefits search
+    # block when a code has one per member group.
+    member_type = _dd_ins_member_type(text)
     # _override_pms_subscriber_id: Member ID replaces the link Subscriber ID.
     found.update({key: value for key, value in header.items() if value})
+    # Benefits overview rows can be in the page 1 screenshot or in the text
+    # pages after it, so this reads the OCR text joined with the text layer.
+    preventative = _dd_ins_overview_percent(text, "Preventive")
+    if preventative:
+        found["preventative"] = preventative
+    basic = _dd_ins_overview_percent(text, "Restorative")
+    if basic:
+        found["basic"] = basic
+    # "Prosthodontics; Fixed" comes before "Prosthodontics; Removable".
+    major = _dd_ins_overview_percent(text, "Prosthodontics")
+    if major:
+        found["major"] = major
+    endo = _dd_ins_overview_percent(text, "Endodontics")
+    if endo:
+        found["endo"] = endo
+    perio = _dd_ins_overview_percent(text, "Periodontics")
+    if perio:
+        found["perio"] = perio
+    oral_surgery = _dd_ins_overview_percent(text, "Oral & Maxillofacial Surgery")
+    if oral_surgery:
+        found["oral_surgery"] = oral_surgery
+    # Benefits search: percentage printed after the procedure code.
+    periodic_exams = _dd_ins_procedure_percent(text, "D0120")
+    if periodic_exams:
+        found["periodic_exams"] = periodic_exams
+    periodic_limit = _dd_ins_procedure_limitation(layout_pages, "D0120", member_type)
+    if periodic_limit:
+        found["periodic_exams_limitations"] = periodic_limit
+    limited_exams = _dd_ins_procedure_percent(text, "D0140")
+    if limited_exams:
+        found["limited_exams"] = limited_exams
+    limited_limit = _dd_ins_procedure_limitation(layout_pages, "D0140", member_type)
+    if limited_limit:
+        found["limited_exams_limitations"] = limited_limit
+    # The text layer prints this code as "00210".
+    fmx_pano = _dd_ins_procedure_percent(text, "D0210")
+    if fmx_pano:
+        found["fmx_pano_frequency"] = fmx_pano
+    fmx_pano_limit = _dd_ins_procedure_limitation(layout_pages, "D0210", member_type)
+    if fmx_pano_limit:
+        found["fmx_pano_frequency_limitations"] = fmx_pano_limit
+    shared = _dd_ins_fmx_pano_shared(
+        fmx_pano_limit or _dd_ins_procedure_limitation(layout_pages, "D0330", member_type)
+    )
+    if shared:
+        found["fmx_pano_shared_freq"] = shared
+    pas = _dd_ins_procedure_percent(text, "D0220")
+    if pas:
+        found["pas_d0220"] = pas
+    pas_limit = _dd_ins_procedure_limitation(layout_pages, "D0220", member_type)
+    if pas_limit:
+        found["pas_d0220_limitations"] = pas_limit
+    bitewings = _dd_ins_procedure_percent(text, "D0274")
+    if bitewings:
+        found["bitewings_d0274"] = bitewings
+    bitewings_limit = _dd_ins_procedure_limitation(layout_pages, "D0274", member_type)
+    if bitewings_limit:
+        found["bitewings_d0274_limitations"] = bitewings_limit
+    # The text layer prints D1110 as "01110".
+    prophy = _dd_ins_procedure_percent(text, "D1110")
+    if prophy:
+        found["prophy_coverage"] = prophy
+    prophy_limit = _dd_ins_procedure_limitation(layout_pages, "D1110", member_type)
+    if prophy_limit:
+        found["prophy_limitations"] = prophy_limit
+    fluoride = _dd_ins_procedure_percent(text, "D1206")
+    if fluoride:
+        found["fluoride_d1206"] = fluoride
+    fluoride_limit = _dd_ins_procedure_limitation(layout_pages, "D1206", member_type)
+    if fluoride_limit:
+        found["fluoride_d1206_limitations"] = fluoride_limit
+    fluoride_age = _dd_ins_procedure_age_limit(layout_pages, "D1206", member_type)
+    if fluoride_age:
+        found["age_limit_fluoride"] = fluoride_age
+    sealants = _dd_ins_procedure_percent(text, "D1351")
+    if sealants:
+        found["sealants_d1351"] = sealants
+    sealants_limit = _dd_ins_procedure_limitation(layout_pages, "D1351", member_type)
+    if sealants_limit:
+        found["sealants_limitations"] = sealants_limit
+        # Perm Molars only? shows the same D1351 Limitation text.
+        found["perm_molars_only"] = sealants_limit
+    sealants_age = _dd_ins_procedure_age_limit(layout_pages, "D1351", member_type)
+    if sealants_age:
+        found["age_limit_sealants"] = sealants_age
+    # The text layer prints D2391 as "02391".
+    composite = _dd_ins_procedure_percent(text, "D2391")
+    if composite:
+        found["posterior_composite_d2391"] = composite
+    composite_limit = _dd_ins_procedure_limitation(layout_pages, "D2391", member_type)
+    if composite_limit:
+        found["posterior_composite_d2391_limitations"] = composite_limit
+    # The text layer prints D2740 as "02740".
+    crown = _dd_ins_procedure_percent(text, "D2740")
+    if crown:
+        found["crown_d2740"] = crown
+    crown_limit = _dd_ins_procedure_limitation(layout_pages, "D2740", member_type)
+    if crown_limit:
+        found["crown_d2740_limitations"] = crown_limit
+    # The text layer prints D2950 as "02950".
+    buildup = _dd_ins_procedure_percent(text, "D2950")
+    if buildup:
+        found["buildup_d2950"] = buildup
+    buildup_limit = _dd_ins_procedure_limitation(layout_pages, "D2950", member_type)
+    if buildup_limit:
+        found["buildup_d2950_limitations"] = buildup_limit
+    # The text layer prints D3310 as "03310".
+    endo_d3310 = _dd_ins_procedure_percent(text, "D3310")
+    if endo_d3310:
+        found["endo_d3310"] = endo_d3310
+    endo_d3310_limit = _dd_ins_procedure_limitation(layout_pages, "D3310", member_type)
+    if endo_d3310_limit:
+        found["endo_d3310_limitations"] = endo_d3310_limit
+    # The text layer prints D7140 as "07140".
+    simple_extraction = _dd_ins_procedure_percent(text, "D7140")
+    if simple_extraction:
+        found["simple_extraction_d7140"] = simple_extraction
+    simple_extraction_limit = _dd_ins_procedure_limitation(layout_pages, "D7140", member_type)
+    if simple_extraction_limit:
+        found["simple_extraction_d7140_limitations"] = simple_extraction_limit
+    # The text layer prints D7210 as "07210".
+    surgical_extraction = _dd_ins_procedure_percent(text, "D7210")
+    if surgical_extraction:
+        found["surgical_extraction_d7210"] = surgical_extraction
+    surgical_extraction_limit = _dd_ins_procedure_limitation(layout_pages, "D7210", member_type)
+    if surgical_extraction_limit:
+        found["surgical_extraction_d7210_limitations"] = surgical_extraction_limit
+    perio_maint = _dd_ins_procedure_percent(text, "D4910")
+    if perio_maint:
+        found["perio_maint"] = perio_maint
+    perio_maint_limit = _dd_ins_procedure_limitation(layout_pages, "D4910", member_type)
+    if perio_maint_limit:
+        found["perio_maint_limitations"] = perio_maint_limit
+        # One merged cell on the form; it shows the same D4910 Limitation.
+        found["frequency_d4910_d1110"] = perio_maint_limit
+    # The text layer prints D4341 as "04341".
+    srp = _dd_ins_procedure_percent(text, "D4341")
+    if srp:
+        found["srp_d4341"] = srp
+    srp_limit = _dd_ins_procedure_limitation(layout_pages, "D4341", member_type)
+    if srp_limit:
+        found["srp_d4341_limitations"] = srp_limit
+    # Quads per day: "No Limit" when the D4341 limitation says "No
+    # Limitation"; otherwise left blank for the user.
+    if re.search(r"\bno\s+limitations?\b", srp_limit, re.IGNORECASE):
+        found["quads_allowed_one_day"] = "No Limit"
+    denture = _dd_ins_procedure_percent(text, "D5110")
+    if denture:
+        found["denture_d5110"] = denture
+    denture_limit = _dd_ins_procedure_limitation(layout_pages, "D5110", member_type)
+    if denture_limit:
+        found["denture_d5110_limitations"] = denture_limit
+    # The text layer prints D6010 / D6057 as "06010" / "06057".
+    implant = _dd_ins_procedure_percent(text, "D6010")
+    if implant:
+        found["implant_d6010"] = implant
+    implant_limit = _dd_ins_procedure_limitation(layout_pages, "D6010", member_type)
+    if implant_limit:
+        found["implant_d6010_limitations"] = implant_limit
+    abutment = _dd_ins_procedure_percent(text, "D6057")
+    if abutment:
+        found["abutment_d6057"] = abutment
+    abutment_limit = _dd_ins_procedure_limitation(layout_pages, "D6057", member_type)
+    if abutment_limit:
+        found["abutment_d6057_limitations"] = abutment_limit
+    # The text layer prints D6058 as "06058".
+    implant_crown = _dd_ins_procedure_percent(text, "D6058")
+    if implant_crown:
+        found["implant_crown_d6058"] = implant_crown
+    implant_crown_limit = _dd_ins_procedure_limitation(layout_pages, "D6058", member_type)
+    if implant_crown_limit:
+        found["implant_crown_d6058_limitations"] = implant_crown_limit
+    palliative = _dd_ins_procedure_percent(text, "D9110")
+    if palliative:
+        found["palliative_d9110"] = palliative
+    palliative_limit = _dd_ins_procedure_limitation(layout_pages, "D9110", member_type)
+    if palliative_limit:
+        found["palliative_d9110_limitations"] = palliative_limit
+    # The text layer prints D9223 as "09223".
+    sedation = _dd_ins_procedure_percent(text, "D9223")
+    if sedation:
+        found["sedation_d9223"] = sedation
+    sedation_limit = _dd_ins_procedure_limitation(layout_pages, "D9223", member_type)
+    if sedation_limit:
+        found["sedation_d9223_limitations"] = sedation_limit
+    # Nitrous: the portal prints a "Description | Comments" table with no
+    # percentage. The Comments column goes in the Limitations cell, and a
+    # missing percentage is written as "-".
+    found["nitrous_d9230"] = _dd_ins_procedure_percent(text, "D9230") or "-"
+    nitrous_comments = _dd_ins_fix_codes(
+        _dd_ins_procedure_column(layout_pages, "D9230", "comments", "", member_type)
+    ) or _dd_ins_procedure_comments(layout_pages, "D9230")
+    if nitrous_comments:
+        found["nitrous_d9230_limitations"] = nitrous_comments
+    # The text layer prints D9944 as "09944".
+    nightguard = _dd_ins_procedure_percent(text, "D9944")
+    if nightguard:
+        found["nightguard_d9944"] = nightguard
+    nightguard_limit = _dd_ins_procedure_limitation(layout_pages, "D9944", member_type)
+    if nightguard_limit:
+        found["nightguard_d9944_limitations"] = nightguard_limit
+    # Orthodontics: D8080 (comprehensive ortho, adolescent) percentage and
+    # its Age limits column ("None" -> "No Age Limit").
+    ortho = _dd_ins_procedure_percent(text, "D8080")
+    if ortho:
+        found["orthodontics_coverage"] = ortho
+    ortho_age = _dd_ins_procedure_age_limit(layout_pages, "D8080", member_type)
+    if ortho_age:
+        found["ortho_age_limits"] = ortho_age
+    # History: latest date in each code's Service date column.
+    for key, codes, empty_label in (
+        ("exam", ("D0120", "D0140", "D0150"), "No History"),
+        ("prophy", ("D1110", "D1120"), "No Prophy"),
+        ("bitewings", ("D0274",), "No Bitewings"),
+        ("fluoride", ("D1206", "D1208"), "No Fluoride"),
+        ("pano_fmx", ("D0210",), "No Pano / FMX"),
+    ):
+        history = _dd_ins_service_history(layout_pages, codes, empty_label, member_type)
+        if history:
+            found[key] = history
+    # Ortho Deductible: the line printed under the D8080 percentage.
+    ortho_deductible = _dd_ins_procedure_subtext(text, "D8080")
+    if ortho_deductible:
+        found["ortho_deductible"] = ortho_deductible
+    # Ortho lifetime maximum: Maximums row with Treatment type Orthodontics.
+    ortho_max = _dd_ins_ortho_maximum_amount(text, "amount")
+    if ortho_max:
+        found["ortho_lifetime_max"] = ortho_max
+    ortho_remaining = _dd_ins_ortho_maximum_amount(text, "remaining")
+    if ortho_remaining:
+        found["ortho_ltm_remaining"] = ortho_remaining
+    fmd = _dd_ins_procedure_percent(text, "D4355")
+    if fmd:
+        found["fmd_d4355"] = fmd
+    fmd_limit = _dd_ins_procedure_limitation(layout_pages, "D4355", member_type)
+    if fmd_limit:
+        found["fmd_d4355_limitations"] = fmd_limit
+    # Bone graft: the portal often prints only a Comments line (no table and
+    # no percentage). A missing percentage is written as "-".
+    found["bone_graft_d7953"] = _dd_ins_procedure_percent(text, "D7953") or "-"
+    # Percentage and Limitations columns (not the single "note" cell).
+    found["bone_graft_d7953_source"] = "columns"
+    graft_comments = _dd_ins_procedure_comments(layout_pages, "D7953")
+    if graft_comments:
+        found["bone_graft_d7953_limitations"] = graft_comments
     return text, found
 
 
@@ -6130,7 +7103,8 @@ def build_output_pdf_bytes(values, variant="bv"):
 
     def percent(value):
         text = str(value or "").strip()
-        if not text or text == "Not Covered" or text.endswith("%"):
+        # "-" marks a code with no percentage in the PDF (DD INS); no "%".
+        if not text or text in {"Not Covered", "-"} or text.endswith("%"):
             return text
         return f"{text}%"
 
