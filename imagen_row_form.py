@@ -3402,28 +3402,28 @@ def _metlife_exam_history(page_word_lists):
 def _metlife_prophy_history(page_word_lists):
     """Prophy history from D1110 and D1120 Last Date of Service."""
     return _metlife_last_dos_history(
-        page_word_lists, ("D1110", "D1120"), "No Prophy"
+        page_word_lists, ("D1110", "D1120"), "No History"
     )
 
 
 def _metlife_bitewings_history(page_word_lists):
     """Bitewing history from D0274 and D0272 Last Date of Service."""
     return _metlife_last_dos_history(
-        page_word_lists, ("D0274", "D0272"), "No Bitewings"
+        page_word_lists, ("D0274", "D0272"), "No History"
     )
 
 
 def _metlife_fluoride_history(page_word_lists):
     """Fluoride history from D1206 and D1208 Last Date of Service."""
     return _metlife_last_dos_history(
-        page_word_lists, ("D1206", "D1208"), "No Fluoride"
+        page_word_lists, ("D1206", "D1208"), "No History"
     )
 
 
 def _metlife_pano_fmx_history(page_word_lists):
     """Pano/FMX history from D0210 and D0330 Last Date of Service."""
     return _metlife_last_dos_history(
-        page_word_lists, ("D0210", "D0330"), "No Pano / FMX"
+        page_word_lists, ("D0210", "D0330"), "No History"
     )
 
 
@@ -5972,10 +5972,10 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     # History: latest date in each code's Service date column.
     for key, codes, empty_label in (
         ("exam", ("D0120", "D0140", "D0150"), "No History"),
-        ("prophy", ("D1110", "D1120"), "No Prophy"),
-        ("bitewings", ("D0274",), "No Bitewings"),
-        ("fluoride", ("D1206", "D1208"), "No Fluoride"),
-        ("pano_fmx", ("D0210",), "No Pano / FMX"),
+        ("prophy", ("D1110", "D1120"), "No History"),
+        ("bitewings", ("D0274",), "No History"),
+        ("fluoride", ("D1206", "D1208"), "No History"),
+        ("pano_fmx", ("D0210",), "No History"),
     ):
         history = _dd_ins_service_history(layout_pages, codes, empty_label, member_type)
         if history:

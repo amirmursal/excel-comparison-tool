@@ -3952,10 +3952,10 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
                 "Last DOS D0120 06/09/2026, Last DOS D0150 11/10/2016",
             )
             self.assertEqual(
-                history([], ("D1110", "D1120"), "No Prophy"), "Last DOS 06/09/2026"
+                history([], ("D1110", "D1120"), "No History"), "Last DOS 06/09/2026"
             )
-            self.assertEqual(history([], ("D1206", "D1208"), "No Fluoride"), "No Fluoride")
-            self.assertEqual(history([], ("D0274",), "No Bitewings"), "")
+            self.assertEqual(history([], ("D1206", "D1208"), "No History"), "No History")
+            self.assertEqual(history([], ("D0274",), "No History"), "")
 
     def test_dd_ins_procedure_subtext_under_percentage(self):
         text = (
@@ -5387,7 +5387,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
                     ]
                 ]
             ),
-            "No Prophy",
+            "No History",
         )
         self.assertEqual(
             imagen_row_form._metlife_bitewings_history(
@@ -5431,7 +5431,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
                     ]
                 ]
             ),
-            "No Bitewings",
+            "No History",
         )
         self.assertEqual(
             imagen_row_form._metlife_fluoride_history(
@@ -5473,7 +5473,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
                     ]
                 ]
             ),
-            "No Fluoride",
+            "No History",
         )
         self.assertEqual(
             imagen_row_form._metlife_pano_fmx_history(
@@ -5515,7 +5515,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
                     ]
                 ]
             ),
-            "No Pano / FMX",
+            "No History",
         )
         self.assertEqual(
             imagen_row_form._metlife_fmx_pano_limitations(pages),
