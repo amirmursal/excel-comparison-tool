@@ -2728,6 +2728,18 @@ METLIFE_NETWORK_IN = "in"
 METLIFE_NETWORK_OUT = "out"
 
 
+# Covered Services can be collapsed in the printout. The ADA code table then
+# holds the only Benefit Level, already for the selected network.
+METLIFE_CATEGORY_FALLBACK_CODES = {
+    "preventative": "D1110",
+    "basic": "D2140",
+    "major": "D5110",
+    "endo": "D3310",
+    "perio": "D4341",
+    "oral_surgery": "D7140",
+}
+
+
 def _metlife_network(page_word_lists):
     """Out when Provider Network Status says Out-of-Network, else In."""
     status = _metlife_provider_network_status(page_word_lists).lower()
@@ -3679,7 +3691,8 @@ def _metlife_quads_allowed_one_day(page_word_lists):
     Planing may sit on the next line. The limit is the text after Frequency
     Limit and stops before Deductible. The next In-Network section is not used.
     Only the part after the first comma or slash is kept. A limit with neither
-    becomes "No Restriction".
+    becomes "No Restriction". Without that section, the D4341 Frequency Limit
+    from the ADA code table is used the same way.
     """
     for words in page_word_lists or []:
         rows = _cluster_word_rows(words)
@@ -3725,6 +3738,11 @@ def _metlife_quads_allowed_one_day(page_word_lists):
                 )
                 if text:
                     return _metlife_quads_after_separator(text)
+    # Prints without the coverage detail block only list SRP as D4341 in the
+    # ADA code table.
+    text = _metlife_ada_frequency_limit(page_word_lists, "D4341")
+    if text:
+        return _metlife_quads_after_separator(text)
     return ""
 
 
@@ -3756,7 +3774,8 @@ _METLIFE_DETAIL_NOISE_RE = re.compile(
     re.IGNORECASE,
 )
 _METLIFE_FREQUENCY_PERIOD_RE = re.compile(
-    r"^\s*(\d+\s+TIMES?\s+IN\s+\d+\s+(?:[A-Z]+\s+)?(?:YEARS?|MONTHS?|DAYS?))\b\s*,?\s*(.*)$",
+    r"^\s*((?:\d+\s+TIMES?|ONCE|TWICE)\s+(?:IN|PER|EVERY)\s+"
+    r"(?:\d+\s+)?(?:[A-Z]+\s+)?(?:LIFETIME|YEARS?|MONTHS?|DAYS?))\b\s*,?\s*(.*)$",
     re.IGNORECASE,
 )
 
@@ -4644,6 +4663,19 @@ def _metlife_crowns_downgrade(page_word_lists):
     )
 
 
+def _metlife_key_words(row, gap=30):
+    """Words of a key/value row before the first wide gap (the key column)."""
+    ordered = sorted(row, key=lambda word: float(word.get("x0", 0)))
+    kept = []
+    for word in ordered:
+        if kept:
+            prev_right = float(kept[-1].get("x1", kept[-1].get("x0", 0)))
+            if float(word.get("x0", 0)) - prev_right > gap:
+                break
+        kept.append(word)
+    return kept
+
+
 def _metlife_d4910_combined(page_word_lists):
     """Frequency of D4910 combined with D1110 from Plan Provisions.
 
@@ -4666,7 +4698,7 @@ def _metlife_d4910_combined(page_word_lists):
             row_top = min(float(word.get("top", 0)) for word in row)
             if row_top <= provisions_top:
                 continue
-            left = [word for word in row if float(word.get("x0", 0)) < 580]
+            left = _metlife_key_words(row)
             tokens = {_word_token(word) for word in left}
             if not {"cleanings", "periodontal"} <= tokens:
                 continue
@@ -6277,24 +6309,19 @@ def extract_metlife_fields_from_pdf_bytes(pdf_bytes):
     if max_applies:
         found["preventative_subject_to_annual_max"] = max_applies
     network = _metlife_network(page_word_lists)
-    preventative = _metlife_preventative(page_word_lists, network)
-    if preventative:
-        found["preventative"] = preventative
-    basic = _metlife_basic(page_word_lists, network)
-    if basic:
-        found["basic"] = basic
-    major = _metlife_major(page_word_lists, network)
-    if major:
-        found["major"] = major
-    endo = _metlife_endo(page_word_lists, network)
-    if endo:
-        found["endo"] = endo
-    perio = _metlife_perio(page_word_lists, network)
-    if perio:
-        found["perio"] = perio
-    oral_surgery = _metlife_oral_surgery(page_word_lists, network)
-    if oral_surgery:
-        found["oral_surgery"] = oral_surgery
+    for key, reader in (
+        ("preventative", _metlife_preventative),
+        ("basic", _metlife_basic),
+        ("major", _metlife_major),
+        ("endo", _metlife_endo),
+        ("perio", _metlife_perio),
+        ("oral_surgery", _metlife_oral_surgery),
+    ):
+        value = reader(page_word_lists, network) or _metlife_ada_benefit_level(
+            page_word_lists, METLIFE_CATEGORY_FALLBACK_CODES[key]
+        )
+        if value:
+            found[key] = value
     orthodontics = _metlife_orthodontics(page_word_lists, network)
     if orthodontics:
         found["orthodontics_coverage"] = orthodontics

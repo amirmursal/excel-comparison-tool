@@ -6225,5 +6225,113 @@ class MetLifeProvisionLayoutsTest(unittest.TestCase):
         )
 
 
+def _ada_row(code, limit, level, top):
+    """One ADA code table row: code, frequency limit, benefit level."""
+    row = [{"text": code, "x0": 48, "x1": 90, "top": top}]
+    x = 390
+    for part in limit.split(" "):
+        row.append({"text": part, "x0": x, "x1": x + 10, "top": top})
+        x += 14
+    row.append({"text": "NO", "x0": 861, "x1": 880, "top": top})
+    row.append({"text": level, "x0": 965, "x1": 1000, "top": top})
+    row.append({"text": "0%", "x0": 1090, "x1": 1110, "top": top})
+    return row
+
+
+class MetLifeCollapsedCoveredServicesTest(unittest.TestCase):
+    """Printouts where Covered Services is collapsed and only the ADA table shows."""
+
+    def _pages(self):
+        words = [
+            {"text": "Search", "x0": 36, "x1": 90, "top": 1167},
+            {"text": "procedures", "x0": 97, "x1": 190, "top": 1167},
+            {"text": "by", "x0": 198, "x1": 215, "top": 1167},
+            {"text": "ADA", "x0": 223, "x1": 255, "top": 1167},
+            {"text": "codes", "x0": 263, "x1": 300, "top": 1167},
+            {"text": "Procedure", "x0": 47, "x1": 120, "top": 1434},
+            {"text": "Benefit", "x0": 965, "x1": 1020, "top": 1434},
+            {"text": "Description", "x0": 162, "x1": 250, "top": 1446},
+            {"text": "Frequency", "x0": 390, "x1": 470, "top": 1446},
+            {"text": "Limit", "x0": 475, "x1": 510, "top": 1446},
+            {"text": "Deductible", "x0": 861, "x1": 940, "top": 1446},
+            {"text": "Code", "x0": 47, "x1": 90, "top": 1458},
+            {"text": "Level", "x0": 965, "x1": 1010, "top": 1458},
+        ]
+        rows = [
+            ("D1110", "2 TIMES IN 1 CALENDAR YEAR", "100%"),
+            ("D1351", "ONCE PER LIFETIME, PERMANENT MOLARS ONLY", "100%"),
+            ("D2140", "No Limitations", "60%"),
+            ("D3310", "No Limitations", "65%"),
+            ("D4341", "1 TIME IN 24 MONTHS", "70%"),
+            ("D5110", "1 TIME IN 7 CALENDAR YEARS", "30%"),
+            ("D7140", "No Limitations", "75%"),
+        ]
+        for index, (code, limit, level) in enumerate(rows):
+            words.extend(_ada_row(code, limit, level, 1535 + index * 80))
+        return [words]
+
+    def test_category_percentages_fall_back_to_ada_codes(self):
+        pages = self._pages()
+        self.assertEqual(imagen_row_form._metlife_preventative(pages), "")
+        for key, expected in (
+            ("preventative", "100%"),
+            ("basic", "60%"),
+            ("major", "30%"),
+            ("endo", "65%"),
+            ("perio", "70%"),
+            ("oral_surgery", "75%"),
+        ):
+            code = imagen_row_form.METLIFE_CATEGORY_FALLBACK_CODES[key]
+            with self.subTest(key=key):
+                self.assertEqual(
+                    imagen_row_form._metlife_ada_benefit_level(pages, code),
+                    expected,
+                )
+
+    def test_quads_fall_back_to_d4341_frequency(self):
+        self.assertEqual(
+            imagen_row_form._metlife_quads_allowed_one_day(self._pages()),
+            "No Restriction",
+        )
+
+    def test_once_per_lifetime_splits_perm_molars(self):
+        pages = self._pages()
+        self.assertEqual(
+            imagen_row_form._metlife_sealants_limitations(pages),
+            "ONCE PER LIFETIME",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_perm_molars_only(pages),
+            "PERMANENT MOLARS ONLY",
+        )
+
+    def test_d4910_value_column_close_to_key(self):
+        pages = [
+            [
+                {"text": "Plan", "x0": 16, "x1": 80, "top": 1688},
+                {"text": "Provisions", "x0": 87, "x1": 200, "top": 1688},
+                {"text": "Cleanings", "x0": 49, "x1": 134, "top": 2793},
+                {"text": "and", "x0": 140, "x1": 172, "top": 2793},
+                {"text": "Periodontal", "x0": 178, "x1": 280, "top": 2793},
+                {"text": "This", "x0": 349, "x1": 383, "top": 2793},
+                {"text": "plan", "x0": 388, "x1": 425, "top": 2793},
+                {"text": "combines", "x0": 430, "x1": 512, "top": 2793},
+                {"text": "the", "x0": 517, "x1": 544, "top": 2793},
+                {"text": "frequency", "x0": 549, "x1": 633, "top": 2793},
+                {"text": "limitation.", "x0": 638, "x1": 720, "top": 2793},
+                {"text": "The", "x0": 725, "x1": 755, "top": 2793},
+                {"text": "Maintenance", "x0": 49, "x1": 150, "top": 2820},
+                {"text": "combined", "x0": 349, "x1": 432, "top": 2820},
+                {"text": "limit", "x0": 438, "x1": 475, "top": 2820},
+                {"text": "is", "x0": 480, "x1": 493, "top": 2820},
+                {"text": "4", "x0": 498, "x1": 508, "top": 2820},
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._metlife_d4910_combined(pages),
+            "This plan combines the frequency limitation. The combined limit is 4",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
