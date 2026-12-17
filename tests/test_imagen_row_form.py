@@ -3043,6 +3043,365 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         )
         self.assertNotIn('id="date_verified_picker" aria-label="Choose date" value="" disabled', html)
 
+    def test_dd_toolkit_is_a_pdf_source_with_fixed_payer(self):
+        html = self.client.get("/imagen-row").get_data(as_text=True)
+        self.assertIn('<option value="dd_toolkit">DD ToolKit</option>', html)
+        self.assertIn('"dd_toolkit": "DD Toolkit"', html)
+        self.assertEqual(
+            imagen_row_form.pdf_source_from_form({"pdf_source": "DD_TOOLKIT"}),
+            imagen_row_form.PDF_SOURCE_DD_TOOLKIT,
+        )
+        self.assertIs(
+            imagen_row_form.pdf_reader_for_source(imagen_row_form.PDF_SOURCE_DD_TOOLKIT),
+            imagen_row_form.extract_dd_toolkit_fields_from_pdf_bytes,
+        )
+        self.assertEqual(
+            imagen_row_form.pms_payer_pdf_notice(
+                "DD Michigan", "UCCI INN", imagen_row_form.PDF_SOURCE_DD_TOOLKIT
+            ),
+            "",
+        )
+        self.assertEqual(
+            imagen_row_form.ev_required_field_keys(imagen_row_form.PDF_SOURCE_DD_TOOLKIT),
+            imagen_row_form.DD_TOOLKIT_EV_FORM_FIELD_KEYS,
+        )
+        self.assertNotIn("plan_id", imagen_row_form.DD_TOOLKIT_EV_FORM_FIELD_KEYS)
+
+    def test_dd_toolkit_member_alternate_id(self):
+        self.assertEqual(
+            imagen_row_form._dd_toolkit_member_alternate_id(
+                "All Family Members Member Alternate ID: 938196684\nPatient Name"
+            ),
+            "938196684",
+        )
+        self.assertEqual(imagen_row_form._dd_toolkit_member_alternate_id("Member ID: 1"), "")
+
+    def test_dd_toolkit_mailing_address_right_column(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 5 * len(text), "top": top}
+
+        words = []
+        for text, x0, top in (
+            ("Eligibility", 40, 68), ("Claims", 330, 68), ("Mailing", 359, 68),
+            ("Address", 391, 68),
+            ("Member", 40, 86), ("Name:", 80, 86), ("Delta", 396, 86), ("Dental", 417, 86),
+            ("Patient", 40, 95), ("P.O.", 395, 95), ("Box", 414, 95), ("9085", 431, 95),
+            ("Client", 40, 104), ("Farmington", 395, 104), ("Hills,", 440, 104),
+            ("MI", 462, 104), ("48333-9085", 475, 104), ("(800)", 530, 104),
+            ("524-0149", 555, 104),
+            ("Payer", 329, 122), ("ID", 354, 122), ("DDPMI,", 396, 122),
+        ):
+            # Real rows are not stored left to right (top jitter).
+            words.append(word(text, x0, top + (0.4 if text == "Claims" else 0)))
+        words.reverse()
+        self.assertEqual(
+            imagen_row_form._dd_toolkit_mailing_address([[], words]),
+            "P.O. Box 9085, Farmington Hills, MI 48333-9085",
+        )
+        self.assertEqual(imagen_row_form._dd_toolkit_mailing_address([[]]), "")
+
+    def test_dd_toolkit_client_fields_and_eligible_date(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 5 * len(text), "top": top}
+
+        words = [
+            word(text, x0, top)
+            for text, x0, top in (
+                ("Client", 20, 104), ("Name:", 44, 104), ("KUKA", 110, 104),
+                ("US", 138, 104), ("Holdings", 152, 104), ("Company", 195, 104),
+                ("LLC", 235, 104), ("Farmington", 395, 104), ("Hills,", 450, 104),
+                ("Client", 20, 113), ("Number:", 44, 113), ("5337-0009", 110, 113),
+                ("Currently", 20, 131), ("Eligible:", 70, 131), ("Yes", 110, 131),
+                ("as", 128, 131), ("of", 140, 131), ("11/0", 152, 131), ("I", 174, 131),
+                ("/2022", 181, 131), ("Contact", 329, 131),
+            )
+        ]
+        value = imagen_row_form._dd_toolkit_label_value
+        self.assertEqual(value([words], "Client Name"), "KUKA US Holdings Company LLC")
+        self.assertEqual(value([words], "Client Number"), "5337-0009")
+        eligible = value([words], "Currently Eligible")
+        self.assertEqual(eligible, "Yes as of 11/0 I /2022")
+        self.assertEqual(imagen_row_form._dd_toolkit_eligible_since(eligible), "11/01/2022")
+        self.assertEqual(imagen_row_form._dd_toolkit_eligible_since("No"), "")
+
+    def test_dd_toolkit_used_max_general_row(self):
+        text = (
+            "Maximum Individual (used/max) Family (used/max)\n"
+            "General $ 90.40 I$ 1800.00\n"
+            "Orthodontic $ 0.00 I$ 1500.00\n"
+            "Deductible Individual (met/ded) Family (met/ded)\n"
+            "General $ 50.00 I$ 50.00 $ 100.00/$ 150.00\n"
+        )
+        used_max = imagen_row_form._dd_toolkit_used_max
+        self.assertEqual(used_max(text, "Maximum"), ("$90.40", "$1800.00"))
+        self.assertEqual(used_max(text, "Maximum", "Orthodontic"), ("$0.00", "$1500.00"))
+        self.assertEqual(used_max(text, "Deductible"), ("$50.00", "$50.00"))
+        self.assertEqual(
+            used_max(text, "Deductible", column="family"), ("$100.00", "$150.00")
+        )
+        # The Maximum row prints no Family pair.
+        self.assertEqual(used_max(text, "Maximum", column="family"), ("", ""))
+        self.assertEqual(used_max("General $ 1.00 / $ 2.00", "Maximum"), ("", ""))
+
+    def test_dd_toolkit_deductible_applies_to_column(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 5 * len(text), "top": top}
+
+        rows = (
+            (265, (("Maximum", 23), ("Individual", 251), ("(used/max)", 293))),
+            # Maximum table "applies to": used only for table="maximum".
+            (309, (("applies", 289), ("to", 317), ("Benefit", 507), ("Periods", 536))),
+            (321, (("on", 206), ("all", 217), ("services.", 229))),
+            (402, (("Deductible", 23), ("Individual", 255), ("(met/ded)", 294))),
+            (415, (("General", 23), ("$", 262), ("50.00", 269))),
+            (432, (("applies", 289), ("to", 317), ("Benefit", 507), ("Periods", 536))),
+            (444, (("PPO", 23), ("Dentist", 42), ("The", 206), ("Deductible", 222),
+                   ("does", 264), ("not", 283), ("apply", 297), ("to", 319),
+                   ("preventive", 382), ("services,", 423))),
+            (453, (("Premier", 23), ("Dentist", 54), ("X-rays,", 373), ("and", 435))),
+            (462, (("Nonparticipating", 23), ("Dentist", 86), ("General", 138),
+                   ("orthodontic", 206), ("services.", 250), ("01/01/2026", 488))),
+            (484, (("Based", 134), ("on", 156))),
+        )
+        words = [word(text, x0, top) for top, items in rows for text, x0 in items]
+        self.assertEqual(
+            imagen_row_form._dd_toolkit_deductible_applies_to([words]),
+            "The Deductible does not apply to preventive services, X-rays, and "
+            "orthodontic services.",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_toolkit_deductible_applies_to([words], "maximum"),
+            "on all services.",
+        )
+        self.assertEqual(imagen_row_form._dd_toolkit_deductible_applies_to([[]]), "")
+
+    def test_dd_toolkit_code_percent_in_benefit_breakdown(self):
+        text = (
+            "Benefit Breakdown\n"
+            "Preventive\n"
+            "DlllO Cleaning 100% NIA\n"
+            "]D0120 I Oral Exam 70% I NIA\n"
+            "[D1351 I Sealant 90% NIA\n"
+            "I D7140 I Extraction 80% NIA\n"
+            "D9230 Nitrous Not Covered NIA\n"
+            "Member Details&Benafitsas\n"
+            "D2751\n60\n"
+        )
+        percent = imagen_row_form._dd_toolkit_code_percent
+        self.assertEqual(percent(text, "D1110"), "100%")
+        self.assertEqual(percent(text, "D1351"), "90%")
+        self.assertEqual(percent(text, "D0120"), "70%")
+        self.assertEqual(percent(text, "D7140"), "80%")
+        self.assertEqual(percent(text, "D9230"), "")
+        # Codes after Member Details (Coverages search) are not read.
+        self.assertEqual(percent(text, "D2751"), "")
+
+    def test_dd_toolkit_notes_under_heading_with_columns(self):
+        text = (
+            "Benefit Breakdown\n"
+            "Diagnostic % Waiting Period Met Date\n"
+            "]D0120 I Oral Exam 100% I NIA\n"
+            "mbb_2026 Page 1\n"
+            "Patient Name: DIANE L MEYER Client/Sub-Client#: 5337-0009\n"
+            "D0140 Oral Exam 100% NIA\n"
+            "• Oral examinations are payable twice per calendar year.\n"
+            "Preventive\n"
+            "• Prophylaxes are payable twice per calendar year.\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_toolkit_section_notes(text, "Diagnostic"),
+            ["Oral examinations are payable twice per calendar year."],
+        )
+
+    def test_dd_toolkit_fmx_pano_shared_from_notes(self):
+        shared = imagen_row_form._dd_toolkit_fmx_pano_shared
+        self.assertEqual(
+            shared([
+                "Full mouth x-rays (which include bitewing x-rays) or a panorex are "
+                "payable once in any three year period."
+            ]),
+            "Yes",
+        )
+        self.assertEqual(
+            shared([
+                "Full mouth x-rays are payable once in any three year period.",
+                "Panoramic x-rays are payable once in five years.",
+            ]),
+            "No",
+        )
+        self.assertEqual(shared([]), "")
+
+    def test_dd_toolkit_pa_limitation_from_notes(self):
+        pa = imagen_row_form._dd_toolkit_pa_limitation
+        self.assertEqual(
+            pa(["Full mouth x-rays or a panorex are payable once in three years."]),
+            "No Frequency",
+        )
+        self.assertEqual(
+            pa(["Full mouth x-rays once in three years.", "Periapical x-rays: 4 per year."]),
+            "Periapical x-rays: 4 per year.",
+        )
+
+    def test_dd_toolkit_note_age_limit(self):
+        age = imagen_row_form._dd_toolkit_note_age_limit
+        self.assertEqual(
+            age("Fluoride treatments are payable once per calendar year for age 18 and under."),
+            "18",
+        )
+        self.assertEqual(age("Fluoride is payable for children under age 19."), "18")
+        self.assertEqual(age("Fluoride is payable twice a year."), "Fluoride is payable twice a year.")
+
+    def test_dd_toolkit_note_ages(self):
+        ages = imagen_row_form._dd_toolkit_note_ages
+        self.assertEqual(
+            ages(
+                "Sealants are payable for the first permanent molars for age 8 and "
+                "under; second permanent molars for age 13 and under; limited to once "
+                "per tooth per three-year period."
+            ),
+            "8 / 13",
+        )
+        self.assertEqual(ages("Sealants are payable under age 16."), "15")
+        self.assertEqual(ages("Sealants are covered."), "")
+
+    def test_dd_toolkit_perm_molars(self):
+        molars = imagen_row_form._dd_toolkit_perm_molars
+        self.assertEqual(
+            molars(
+                "Sealants are payable for the first permanent molars for age 8 and "
+                "under; second permanent molars for age 13 and under."
+            ),
+            "first permanent molars",
+        )
+        self.assertEqual(molars("Sealants on permanent molars only."), "permanent molars")
+        self.assertEqual(molars("Sealants are covered."), "")
+
+    def test_dd_toolkit_frequency_clause(self):
+        clause = imagen_row_form._dd_toolkit_frequency_clause
+        self.assertEqual(
+            clause(
+                "Sealants are payable for the first permanent molars for age 8 and "
+                "under; second permanent molars for age 13 and under; limited to once "
+                "per tooth per three-year period."
+            ),
+            "once per tooth per three-year period",
+        )
+        self.assertEqual(clause("Sealants are covered."), "Sealants are covered.")
+
+    def test_dd_toolkit_missing_tooth_from_last_prosthodontics_note(self):
+        text = (
+            "Benefit Breakdown\n"
+            "Prosthodontics\n"
+            "D5110 Denture 60% N/A\n"
+            "• Bridgework is limited to once in a five year period.\n"
+            "• Payment will be made to replace a tooth that has been missing\n"
+            "prior to the effective date of coverage.\n"
+            "Implants\n"
+            "• Implants are payable once per tooth.\n"
+        )
+        notes = imagen_row_form._dd_toolkit_section_notes(text, "Prosthodontics")
+        self.assertEqual(len(notes), 2)
+        self.assertTrue(notes[-1].endswith("effective date of coverage."))
+        clause = imagen_row_form._dd_toolkit_missing_tooth_clause
+        self.assertEqual(clause(text), "No MTC")
+        self.assertEqual(
+            clause(text.replace("Payment will be made", "No payment is made")), "MTC"
+        )
+        self.assertEqual(clause("Benefit Breakdown\nImplants\n"), "")
+
+    def test_dd_toolkit_waiting_period_met_date_column(self):
+        text = (
+            "Benefit Breakdown\n"
+            "Nonparticipating Dentist\n"
+            "Diagnostic % Waiting Period Met Date\n"
+            "I\n"
+            "]D0120 I Oral Exam 100% I NIA\n"
+            "Preventive % Waiting Period Met Date\n"
+            "DlllO Cleaning 100% 03/01/2027\n"
+        )
+        met = imagen_row_form._dd_toolkit_table_met_date
+        self.assertEqual(met(text, "Diagnostic"), "N/A")
+        self.assertEqual(met(text, "Preventive"), "03/01/2027")
+        self.assertEqual(met(text, "Implants"), "")
+
+    def test_dd_toolkit_cob_payment_option_type(self):
+        cob = imagen_row_form._dd_toolkit_cob_payment_option
+        text = (
+            "Payment Option Type: Wrong\n"
+            "COB Information A\nPRINT SECTION\n"
+            "Payment Order: Birthday Payment Option Type: Standard\n"
+            "Internal COB: Coordination of benefits is NOT allowed\n"
+        )
+        self.assertEqual(cob(text), "Standard")
+        self.assertEqual(
+            cob("COB Information\nPayment Option Type: Non-Duplication Internal COB: No"),
+            "Non-Duplication",
+        )
+        self.assertEqual(cob("COB Information\nPayment Order: Birthday"), "")
+
+    def test_dd_toolkit_remaining_is_max_minus_used(self):
+        remaining = imagen_row_form._dd_toolkit_remaining
+        self.assertEqual(remaining("$90.40", "$1800.00"), "$1709.60")
+        self.assertEqual(remaining("$0", "$1,500.00"), "$1500.00")
+        self.assertEqual(remaining("$60.00", "$50.00"), "$0.00")
+        self.assertEqual(remaining("", "$50.00"), "")
+
+    def test_dd_toolkit_benefit_period(self):
+        text = (
+            "Eligibility 01/01/2020 to 12/31/2020\n"
+            "Maximum and Deductibles\n"
+            "Maximum Individual (used/max) Family (used/max)\n"
+            "General $ 90.40 I$ 1800.00\n"
+            "applies to Benefit Periods\n"
+            "on all services, except diagnostic and preventive services\n"
+            "Premier Dentist General services. 07/01/2026 to 06/30/2027\n"
+            "Orthodontic on orthodontic services. Lifetime\n"
+        )
+        self.assertEqual(imagen_row_form._dd_toolkit_benefit_period(text), "07/01 - 06/30")
+        self.assertEqual(imagen_row_form._dd_toolkit_benefit_period("Maximum and Deductibles"), "")
+
+    def test_dd_toolkit_payor_id_from_client_benefit_information(self):
+        text = (
+            "Product: Delta Dental PPO Payer ID DDPXX, DDPIN, DDPOH\n"
+            "Client Benefit Information A\n"
+            "Plan: DDPMI Group Number: 5337\n"
+            "Payor ID: DDPMI Group Name: KUKA US Holdings Company LLC\n"
+        )
+        self.assertEqual(imagen_row_form._dd_toolkit_payor_id(text), "DDPMI")
+        self.assertEqual(imagen_row_form._dd_toolkit_payor_id("Payer ID 1"), "")
+
+    def test_dd_toolkit_insurance_company_from_visit_link(self):
+        company = imagen_row_form._dd_toolkit_insurance_company
+        self.assertEqual(
+            company("Internal: No Be sure to visit us at www.deltadentalmi.com to submit"),
+            "DD of MI",
+        )
+        self.assertEqual(company("visit us at http://www.deltadentalmi.com/ to"), "DD of MI")
+        self.assertEqual(company("visit us at https://deltadentalks.com"), "DD of KS")
+        self.assertEqual(company("visit us at www.deltadentalofnj.com"), "DD of NJ")
+        self.assertEqual(company("visit us at www.example.com/ today"), "www.example.com")
+        self.assertEqual(company("no link here"), "")
+
+    def test_dd_toolkit_skips_plan_id_for_bv_and_ev(self):
+        base = {key: "x" for key in imagen_row_form.EV_FORM_FIELD_KEYS}
+        base.update(
+            {
+                "plan_id": "",
+                "patient_name": "Jane Doe",
+                "pms_payer": "DD Toolkit",
+                "appointment_date": "10/06/2026",
+                "effective_date_of_plan": "01/01/2026",
+                "date_verified": "11/28/2026",
+                "pdf_source": "dd_toolkit",
+            }
+        )
+        self.assertEqual(
+            self.client.post("/imagen-row/process", data=base).status_code, 200
+        )
+        self.assertEqual(
+            self.client.post("/imagen-row/process-ev", data=base).status_code, 200
+        )
+
     def test_dd_ins_is_a_pdf_source_with_fixed_payer(self):
         html = self.client.get("/imagen-row").get_data(as_text=True)
         self.assertIn('<option value="dd_ins">DD INS</option>', html)
@@ -6331,6 +6690,43 @@ class MetLifeCollapsedCoveredServicesTest(unittest.TestCase):
             imagen_row_form._metlife_d4910_combined(pages),
             "This plan combines the frequency limitation. The combined limit is 4",
         )
+
+
+class DenticonWrappedGroupNumberTest(unittest.TestCase):
+    def _label_row(self, value):
+        return [
+            {"text": "Plan", "x0": 24, "x1": 41, "top": 61.8},
+            {"text": "ID", "x0": 43, "x1": 51, "top": 61.8},
+            {"text": "4731", "x0": 91, "x1": 109, "top": 61.8},
+            {"text": "Group", "x0": 165, "x1": 189, "top": 61.8},
+            {"text": "No", "x0": 191, "x1": 202, "top": 61.8},
+            {"text": value, "x0": 231, "x1": 297, "top": 61.8},
+            {"text": "Dental/Medical", "x0": 309, "x1": 365, "top": 61.8},
+            {"text": "Dental", "x0": 376, "x1": 400, "top": 61.8},
+        ]
+
+    def test_value_wrapped_after_hyphen_is_joined(self):
+        words = self._label_row("90198-000-00000-") + [
+            {"text": "00001", "x0": 231, "x1": 254, "top": 71.4},
+            {"text": "Carrier", "x0": 24, "x1": 50, "top": 88.4},
+        ]
+        self.assertEqual(
+            imagen_row_form._group_no_wrapped_from_words([words]),
+            "90198-000-00000-00001",
+        )
+
+    def test_next_labeled_row_is_not_joined(self):
+        words = self._label_row("274651") + [
+            {"text": "Provider", "x0": 24, "x1": 70, "top": 74},
+            {"text": "Out-of-Network", "x0": 231, "x1": 300, "top": 74},
+        ]
+        self.assertEqual(imagen_row_form._group_no_wrapped_from_words([words]), "")
+
+    def test_single_line_value_is_left_to_usual_readers(self):
+        words = self._label_row("274651") + [
+            {"text": "Carrier", "x0": 24, "x1": 50, "top": 88.4},
+        ]
+        self.assertEqual(imagen_row_form._group_no_wrapped_from_words([words]), "")
 
 
 if __name__ == "__main__":

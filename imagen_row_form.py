@@ -6,6 +6,7 @@ import re
 import tempfile
 from collections import Counter
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 
 from urllib.parse import unquote_plus
 
@@ -295,6 +296,11 @@ EV_FORM_FIELD_KEYS = FORM_FIELD_KEYS + tuple(
 DD_INS_EV_FORM_FIELD_KEYS = tuple(
     key for key in EV_FORM_FIELD_KEYS if key != "plan_id"
 )
+# DD ToolKit has its own EV required list too, starting from the same
+# EV-without-Plan-ID list. Trim it once the DD ToolKit mapping is final.
+DD_TOOLKIT_EV_FORM_FIELD_KEYS = tuple(
+    key for key in EV_FORM_FIELD_KEYS if key != "plan_id"
+)
 EV_PLAN_NOTE_FIELD_KEYS = (
     "limited_exams_limitations",
     "fluoride_d1206_limitations",
@@ -369,15 +375,18 @@ def _pdf_stem_matches(stem, patient, payer):
 PDF_SOURCE_DENTICON = "denticon"
 PDF_SOURCE_METLIFE = "metlife"
 PDF_SOURCE_DD_INS = "dd_ins"
+PDF_SOURCE_DD_TOOLKIT = "dd_toolkit"
 PDF_SOURCE_CHOICES = (
     (PDF_SOURCE_DENTICON, "Other (Denticon)"),
     (PDF_SOURCE_METLIFE, "MetLife"),
     (PDF_SOURCE_DD_INS, "DD INS"),
+    (PDF_SOURCE_DD_TOOLKIT, "DD ToolKit"),
 )
 # Choosing these sources writes this value into (PMS) Payer.
 PDF_SOURCE_PAYERS = {
     PDF_SOURCE_METLIFE: "MetLife",
     PDF_SOURCE_DD_INS: "DD INS",
+    PDF_SOURCE_DD_TOOLKIT: "DD Toolkit",
 }
 
 
@@ -387,7 +396,12 @@ def pdf_source_from_form(form):
     if form is not None and hasattr(form, "get"):
         raw = form.get("pdf_source")
     key = str(raw or "").strip().lower()
-    if key in {PDF_SOURCE_DENTICON, PDF_SOURCE_METLIFE, PDF_SOURCE_DD_INS}:
+    if key in {
+        PDF_SOURCE_DENTICON,
+        PDF_SOURCE_METLIFE,
+        PDF_SOURCE_DD_INS,
+        PDF_SOURCE_DD_TOOLKIT,
+    }:
         return key
     return ""
 
@@ -793,6 +807,75 @@ def _plan_id_from_words(words):
             if token in {"group", "no", "number", "name"}:
                 break
             cleaned = _clean_extracted(str(other.get("text") or ""))
+            if cleaned:
+                return cleaned
+    return ""
+
+
+def _group_no_wrapped_from_words(page_word_lists):
+    """Group No value that wraps onto a second line in its own column.
+
+    Denticon prints "Group No 90198-000-00000-" with "00001" under the value.
+    The result joins both lines: "90198-000-00000-00001". A hyphen at the end
+    of the first line joins with no space; otherwise a space is used. The
+    next line must hold nothing left of the value column. Returns "" when the
+    value does not wrap, so the usual readers are kept.
+    """
+    for words in page_word_lists or []:
+        usable = [word for word in words or [] if str(word.get("text") or "").strip()]
+        rows = _cluster_word_rows(usable)
+        for index, row in enumerate(rows):
+            row = sorted(row, key=lambda word: float(word.get("x0", 0)))
+            label_end = None
+            for pos in range(len(row) - 1):
+                if _word_token(row[pos]) == "group" and _word_token(row[pos + 1]) in {
+                    "no",
+                    "number",
+                }:
+                    label_end = pos + 1
+                    break
+            if label_end is None:
+                continue
+            after = row[label_end + 1 :]
+            if not after or _word_token(after[0]) in {"name", "group", "no", "number"}:
+                continue
+            value = [after[0]]
+            for word in after[1:]:
+                if float(word.get("x0", 0)) - float(value[-1].get("x1", 0)) > 8:
+                    break
+                value.append(word)
+            value_x0 = float(value[0].get("x0", 0))
+            next_column = after[len(value)] if len(after) > len(value) else None
+            right_limit = (
+                float(next_column.get("x0", 0)) - 2
+                if next_column is not None
+                else float(value[-1].get("x1", 0)) + 60
+            )
+            if index + 1 >= len(rows):
+                continue
+            below = rows[index + 1]
+            row_top = min(float(word.get("top", 0)) for word in row)
+            below_top = min(float(word.get("top", 0)) for word in below)
+            if below_top - row_top > 16:
+                continue
+            # A label left of the value column starts a new row, not a wrap.
+            if any(float(word.get("x0", 0)) < value_x0 - 4 for word in below):
+                continue
+            tail = sorted(
+                (
+                    word
+                    for word in below
+                    if value_x0 - 4 <= float(word.get("x0", 0))
+                    and float(word.get("x1", 0)) <= right_limit
+                ),
+                key=lambda word: float(word.get("x0", 0)),
+            )
+            if not tail or abs(float(tail[0].get("x0", 0)) - value_x0) > 4:
+                continue
+            first = " ".join(str(word.get("text") or "").strip() for word in value)
+            rest = " ".join(str(word.get("text") or "").strip() for word in tail)
+            joined = first + rest if first.endswith("-") else first + " " + rest
+            cleaned = _clean_extracted(joined)
             if cleaned:
                 return cleaned
     return ""
@@ -5709,6 +5792,668 @@ _DD_INS_HEADER_READERS = (
 )
 
 
+_DD_TOOLKIT_OCR_MAX_PAGES = 8
+
+
+def _dd_toolkit_member_alternate_id(text):
+    """Subscriber ID from "Member Alternate ID: 938196684"."""
+    match = re.search(
+        r"\bMember\s+Alternate\s+ID\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{3,})",
+        str(text or ""),
+        re.IGNORECASE,
+    )
+    return match.group(1) if match else ""
+
+
+def _dd_toolkit_mailing_address(page_word_lists):
+    """Address from the "Claims Mailing Address" block (right column).
+
+        Claims Mailing Address
+        Delta Dental                          <- skipped (first line)
+        P.O. Box 9085
+        Farmington Hills, MI 48333-9085
+        Payer ID DDPMI, DDPIN, DDPOH
+
+    becomes "P.O. Box 9085, Farmington Hills, MI 48333-9085". The block sits
+    beside the Eligibility column, so only words at or right of the header
+    are read. A trailing phone number and the Payer ID line are dropped
+    (same line rules as DD INS).
+    """
+    for words in page_word_lists or []:
+        # Rows come back in top order; sort each left to right.
+        rows = [
+            sorted(row, key=lambda word: float(word.get("x0", 0)))
+            for row in _cluster_word_rows(words)
+        ]
+        for index, row in enumerate(rows):
+            tokens = [_word_token(word) for word in row]
+            for start in range(len(tokens) - 2):
+                if tokens[start:start + 3] not in (
+                    ["claims", "mailing", "address"],
+                    ["claim", "mailing", "address"],
+                ):
+                    continue
+                left = float(row[start].get("x0", 0)) - 5
+                lines = []
+                for below in rows[index + 1:index + 9]:
+                    kept = [
+                        str(word.get("text") or "")
+                        for word in below
+                        if float(word.get("x0", 0)) >= left
+                    ]
+                    if kept:
+                        lines.append(" ".join(kept))
+                address = _dd_ins_mailing_address(
+                    "Claims Mailing Address\n" + "\n".join(lines)
+                )
+                if address:
+                    return address
+    return ""
+
+
+def _dd_toolkit_label_value(page_word_lists, label):
+    """Value after "<label>:" in the page 1 Eligibility column.
+
+    The Claims Mailing Address column prints on the same rows ("Client
+    Name: KUKA US Holdings Company LLC   Farmington Hills, MI ..."), so the
+    value ends at the first wide gap between words.
+    """
+    label_tokens = [_word_token({"text": part}) for part in label.split()]
+    count = len(label_tokens)
+    for words in page_word_lists or []:
+        for row in _cluster_word_rows(words):
+            row = sorted(row, key=lambda word: float(word.get("x0", 0)))
+            tokens = [_word_token(word) for word in row]
+            for start in range(len(tokens) - count + 1):
+                if tokens[start:start + count] != label_tokens:
+                    continue
+                if not str(row[start + count - 1].get("text") or "").endswith(":"):
+                    continue
+                kept = []
+                for word in row[start + count:]:
+                    if kept and float(word.get("x0", 0)) - float(kept[-1].get("x1", 0)) > 20:
+                        break
+                    kept.append(word)
+                value = " ".join(str(word.get("text") or "") for word in kept).strip()
+                if value:
+                    return value
+    return ""
+
+
+def _dd_toolkit_eligible_since(value):
+    """Date from "Yes as of 11/0 I /2022" (text layer splits and garbles it)."""
+    match = re.search(r"\bas\s+of\s+(.+)$", str(value or ""), re.IGNORECASE)
+    if not match:
+        return ""
+    compact = re.sub(r"\s+", "", match.group(1))
+    compact = compact.translate(str.maketrans("IlO|o", "11011"))
+    date = re.match(r"(\d{1,2})/(\d{1,2})/(\d{4})", compact)
+    if not date:
+        return ""
+    month, day, year = date.groups()
+    return f"{int(month):02d}/{int(day):02d}/{year}"
+
+
+def _dd_toolkit_used_max(text, section_label, row_label="General", column="individual"):
+    """(used, max) on a "<row_label> $ 50.00 / $ 50.00 $ 100.00/$ 150.00" row
+    of the page 1 Maximum or Deductible table.
+
+    section_label is "Maximum" or "Deductible" (the table's first header
+    word). column is "individual" (first pair) or "family" (second pair,
+    when printed). The text layer prints "/" as "I". Amounts come back as
+    "$90.40" / "$1800.00".
+    """
+    text = str(text or "")
+    header = re.search(
+        rf"\b{section_label}\s+Individual\s*\((?:used|met)\s*/\s*(?:max|ded)\)",
+        text,
+        re.IGNORECASE,
+    )
+    if not header:
+        return "", ""
+    money = r"\$\s*([\d,]+(?:\.\d{2})?)"
+    pair = rf"{money}\s*[/I|l]\s*{money}"
+    row = re.search(
+        rf"\b{re.escape(row_label)}\s+{pair}(?:[ \t]+{pair})?",
+        text[header.end():],
+        re.IGNORECASE,
+    )
+    if not row:
+        return "", ""
+    first = 3 if column == "family" else 1
+    if not row.group(first):
+        return "", ""
+    return "$" + row.group(first), "$" + row.group(first + 1)
+
+
+def _dd_toolkit_deductible_applies_to(page_word_lists, table="deductible"):
+    """"applies to" text of the Deductible (or Maximum) table's General /
+    PPO Dentist row. table is "deductible" or "maximum".
+
+        Deductible  Individual (met/ded)  Family (met/ded)
+        General     $ 50.00 / $ 50.00     ...
+                    applies to                                Benefit Periods
+        PPO Dentist The Deductible does not apply to diagnostic and
+        Premier ... emergency palliative treatment, ... sealants, and
+        Nonpart...  General orthodontic services.             01/01/2026 to ...
+
+    gives "The Deductible does not apply to diagnostic and preventive
+    services, emergency palliative treatment, brush biopsy, X-rays,
+    sealants, and orthodontic services." Words between the text column's
+    left edge (just left of the "Individual" header) and the Benefit Periods
+    column are read; network names, the "General" category and the period
+    dates sit outside that band. Reading stops at the first sentence end.
+    """
+    for words in page_word_lists or []:
+        rows = [
+            sorted(row, key=lambda word: float(word.get("x0", 0)))
+            for row in _cluster_word_rows(words)
+        ]
+        individual_left = None
+        for index, row in enumerate(rows):
+            tokens = [_word_token(word) for word in row]
+            if tokens[:2] == [table, "individual"]:
+                individual_left = float(row[1].get("x0", 0))
+                continue
+            if individual_left is not None and tokens[:2] in (
+                ["maximum", "individual"], ["deductible", "individual"]
+            ):
+                # Next table starts before this one's "applies to".
+                break
+            in_table = individual_left is not None
+            if not in_table or tokens[:2] != ["applies", "to"]:
+                continue
+            period = next(
+                (word for word in row if _word_token(word) == "benefit"), None
+            )
+            right = float(period.get("x0", 0)) - 10 if period else 10000
+            # Body text starts ~50pt left of the "Individual" header; the
+            # network names and the "General" category print further left.
+            left = individual_left - 60
+            parts = []
+            for below in rows[index + 1:index + 10]:
+                kept = [
+                    str(word.get("text") or "")
+                    for word in below
+                    if left <= float(word.get("x0", 0)) < right
+                    and not re.fullmatch(r"\d{1,2}/\d{1,2}/\d{4}", str(word.get("text") or ""))
+                ]
+                if not kept:
+                    if parts:
+                        break
+                    continue
+                parts.extend(kept)
+                if any(value.endswith(".") for value in kept):
+                    # Drop anything after the sentence end on this row.
+                    while parts and not parts[-1].endswith("."):
+                        parts.pop()
+                    break
+            return re.sub(r"\s+", " ", " ".join(parts)).strip()
+    return ""
+
+
+def _dd_toolkit_benefit_breakdown_text(text):
+    """The Benefit Breakdown section (page 1 end to the Member Details
+    printout), so the later Coverages search list is not read.
+    """
+    text = str(text or "")
+    start = re.search(r"\bBenefit\s+Breakdown\b", text, re.IGNORECASE)
+    if not start:
+        return ""
+    section = text[start.end():]
+    end = re.search(r"\bMember\s+Details\b", section, re.IGNORECASE)
+    return section[:end.start()] if end else section
+
+
+def _dd_toolkit_section_notes(text, section):
+    """Bullet notes ("• ...") under a Benefit Breakdown table heading.
+
+    Notes follow the code rows; a wrapped note continues on a line starting
+    in lower case. Reading stops at the first other line after the notes
+    (the next table heading).
+    """
+    lines = [line.strip() for line in _dd_toolkit_benefit_breakdown_text(text).splitlines()]
+    # A heading may carry its column names: "Diagnostic % Waiting Period Met Date".
+    heading = re.compile(rf"^{re.escape(section)}(?:\s+%.*)?\s*$", re.IGNORECASE)
+    for index, line in enumerate(lines):
+        if not heading.match(line):
+            continue
+        notes = []
+        for value in lines[index + 1:]:
+            if value.startswith("•"):
+                notes.append(value.lstrip("• ").strip())
+            elif notes and value[:1].islower():
+                notes[-1] = f"{notes[-1]} {value}"
+            elif notes:
+                break
+        return notes
+    return []
+
+
+def _dd_toolkit_missing_tooth_clause(text):
+    """Last Prosthodontics note: "Payment will be made ..." (teeth missing
+    before coverage are paid) gives "No MTC", anything else "MTC".
+    """
+    notes = _dd_toolkit_section_notes(text, "Prosthodontics")
+    if not notes:
+        return ""
+    if re.search(r"\bpayment\s+will\s+be\s+made\b", notes[-1], re.IGNORECASE):
+        return "No MTC"
+    return "MTC"
+
+
+def _dd_toolkit_table_met_date(text, table="Diagnostic"):
+    """Waiting Period Met Date of a Benefit Breakdown table's first code row.
+
+        Diagnostic % Waiting Period Met Date
+        ]D0120 I Oral Exam 100% I NIA
+
+    gives "N/A" (the text layer prints N/A as "NIA" / "N1A"). A date in that
+    column is returned as printed.
+    """
+    lines = _dd_toolkit_benefit_breakdown_text(text).splitlines()
+    header = re.compile(
+        rf"^\s*{re.escape(table)}\s+%\s+Waiting\s+Period\s+Met\s+Date\b", re.IGNORECASE
+    )
+    for index, line in enumerate(lines):
+        if not header.match(line):
+            continue
+        for row in lines[index + 1:index + 6]:
+            percent = re.search(r"\d{1,3}\s*%|Not\s+Covered", row, re.IGNORECASE)
+            if not percent:
+                continue
+            rest = row[percent.end():].strip(" |I")
+            date = re.search(r"\d{1,2}/\d{1,2}/\d{2,4}", rest)
+            if date:
+                return date.group(0)
+            if re.match(r"N\s*[/I1l|]\s*A\b", rest, re.IGNORECASE):
+                return "N/A"
+            return rest
+        return ""
+    return ""
+
+
+def _dd_toolkit_fmx_pano_shared(notes):
+    """"Yes" when one note limits FMX and Pano together ("Full mouth x-rays
+    ... or a panorex are payable once in any three year period"), else "No".
+    """
+    if not notes:
+        return ""
+    fmx = r"(?:full\s+mouth|\bfmx\b|complete\s+series|\bD0210\b)"
+    pano = r"(?:panor|\bpano\b|\bD0330\b)"
+    for note in notes:
+        if re.search(fmx, note, re.IGNORECASE) and re.search(pano, note, re.IGNORECASE):
+            return "Yes"
+    return "No"
+
+
+def _dd_toolkit_pa_limitation(notes):
+    """Notes that mention PAs (periapical / PA / D0220); none -> "No Frequency"."""
+    pa_notes = [
+        note
+        for note in notes or []
+        if re.search(r"periapical|\bPAs?\b|\bD0220\b", note, re.IGNORECASE)
+    ]
+    return " ".join(pa_notes) if pa_notes else "No Frequency"
+
+
+def _dd_toolkit_note_age_limit(note):
+    """Age from a note: "for age 18 and under" / "through age 18" / "up to
+    age 18" give "18"; "under age 19" gives "18". The note itself when it
+    names no age.
+    """
+    note = str(note or "")
+    below = re.search(r"\b(?:under|below|younger\s+than)\s+(?:the\s+)?age\s+(?:of\s+)?(\d{1,2})\b", note, re.IGNORECASE)
+    if below:
+        return str(int(below.group(1)) - 1)
+    age = re.search(r"\bage\s+(?:of\s+)?(\d{1,2})\b", note, re.IGNORECASE)
+    if age:
+        return age.group(1)
+    return note.strip()
+
+
+def _dd_toolkit_note_ages(note):
+    """Every age limit in a note, in order: "first permanent molars for age 8
+    and under; second permanent molars for age 13 and under" gives "8 / 13".
+    One age gives just that age; "" when the note names none.
+    """
+    ages = []
+    for part in re.split(r"[;.]\s*", str(note or "")):
+        if not re.search(r"\bage\b", part, re.IGNORECASE):
+            continue
+        age = _dd_toolkit_note_age_limit(part)
+        if age.isdigit() and age not in ages:
+            ages.append(age)
+    return " / ".join(ages)
+
+
+def _dd_toolkit_perm_molars(note):
+    """The first "... permanent molars" phrase in a note, as printed:
+    "Sealants are payable for the first permanent molars for age 8 ..."
+    gives "first permanent molars". "" when the note names none.
+    """
+    match = re.search(
+        r"\b(?:(?:first|1st|second|2nd|third|3rd)\s+)?permanent\s+molars?\b",
+        str(note or ""),
+        re.IGNORECASE,
+    )
+    return match.group(0) if match else ""
+
+
+def _dd_toolkit_frequency_clause(note):
+    """Frequency part of a note: "Sealants are payable for ... age 13 and
+    under; limited to once per tooth per three-year period." gives "once per
+    tooth per three-year period". The whole note when no part reads as a
+    frequency.
+    """
+    note = str(note or "").strip()
+    count = r"(?:once|twice|one|two|three|four|\d+)(?:\s+times?)?"
+    for part in re.split(r"[;.]\s*", note):
+        match = re.search(
+            rf"\b{count}\s+(?:per|in|every|within)\b.*", part, re.IGNORECASE
+        )
+        if match:
+            return match.group(0).strip(" ,;.")
+    return note
+
+
+def _dd_toolkit_code_percent(text, code):
+    """"%" column for a code row in Benefit Breakdown.
+
+    "DlllO Cleaning 100% NIA" gives "100%" for D1110. The text layer garbles
+    codes (1 -> l/I, 0 -> O) and sometimes prints table borders before them
+    ("[D1351 I Sealant", "]D0120 I Oral Exam", "I D7140 I Extraction").
+    """
+    digits = _dd_ins_code_token_re(code).pattern
+    # Reuse the lookalike digits; allow a border character before the code.
+    code_pattern = digits.replace(r"^\s*", r"^\s*(?:[\[\]|IJ]\s*)?", 1)
+    code_re = re.compile(code_pattern)
+    for line in _dd_toolkit_benefit_breakdown_text(text).splitlines():
+        match = code_re.match(line)
+        if not match:
+            continue
+        percent = re.search(r"\b(\d{1,3})\s*%", line[match.end():])
+        if percent and int(percent.group(1)) <= 100:
+            return f"{int(percent.group(1))}%"
+    return ""
+
+
+def _dd_toolkit_remaining(used, maximum):
+    """maximum - used as "$1709.60" (never below $0.00); "" if either is
+    missing. Same no-comma style as the printed amounts.
+    """
+    def amount(value):
+        cleaned = str(value or "").replace("$", "").replace(",", "").strip()
+        try:
+            return Decimal(cleaned)
+        except (InvalidOperation, ValueError):
+            return None
+
+    used_value, max_value = amount(used), amount(maximum)
+    if used_value is None or max_value is None:
+        return ""
+    remaining = max(max_value - used_value, Decimal("0"))
+    return "$" + format(remaining.quantize(Decimal("0.01")), "f")
+
+
+def _dd_toolkit_benefit_period(text):
+    """Calendar or Fiscal Year from the Maximum and Deductibles section's
+    Benefit Periods column: "01/01/2026 to 12/31/2026" gives
+    "01/01 - 12/31" (the format the other PDF sources use). The first
+    dated period after the "Benefit Periods" header is the General row.
+    """
+    text = str(text or "")
+    section = re.search(r"\bMaximums?\s+and\s+Deductibles?\b", text, re.IGNORECASE)
+    if section:
+        text = text[section.end():]
+    header = re.search(r"\bBenefit\s+Periods?\b", text, re.IGNORECASE)
+    if not header:
+        return ""
+    period = re.search(
+        r"\b(\d{1,2})/(\d{1,2})/\d{4}\s*(?:to|-|–)\s*(\d{1,2})/(\d{1,2})/\d{4}\b",
+        text[header.end():],
+        re.IGNORECASE,
+    )
+    if not period:
+        return ""
+    start_month, start_day, end_month, end_day = (int(part) for part in period.groups())
+    return f"{start_month:02d}/{start_day:02d} - {end_month:02d}/{end_day:02d}"
+
+
+def _dd_toolkit_cob_payment_option(text):
+    """Coordination of Benefits from "Payment Option Type: Standard" in the
+    COB Information section. The value ends at the line end or the next
+    "Key:" printed beside it.
+    """
+    text = str(text or "")
+    section = re.search(r"\bCOB\s+Information\b", text, re.IGNORECASE)
+    if section:
+        text = text[section.end():]
+    match = re.search(
+        r"\bPayment\s+Option\s+Type\s*:\s*([^\n]+)", text, re.IGNORECASE
+    )
+    if not match:
+        return ""
+    value = re.split(r"\s+[A-Z][A-Za-z ]{1,30}:", match.group(1))[0]
+    return value.strip(" .,;")
+
+
+def _dd_toolkit_payor_id(text):
+    """Payer ID from "Payor ID: DDPMI" in the Client Benefit Information
+    section. The page 1 "Payer ID DDPMI, DDPIN, DDPOH" list is not used.
+    """
+    text = str(text or "")
+    section = re.search(r"\bClient\s+Benefit\s+Information\b", text, re.IGNORECASE)
+    if section:
+        text = text[section.end():]
+    match = re.search(r"\bPayor\s+ID\s*[:#]?\s*([A-Z0-9]{2,})\b", text, re.IGNORECASE)
+    return match.group(1) if match else ""
+
+
+def _dd_toolkit_insurance_company(text):
+    """Insurance company from the "Be sure to visit us at <link>" line.
+
+    The Delta Dental site names the company: "www.deltadentalmi.com" or
+    "http://www.deltadentalmi.com/" gives "DD of MI";
+    "deltadentalofnj.com" gives "DD of NJ". Any other link is kept as
+    printed.
+    """
+    match = re.search(
+        r"\bvisit\s+us\s+at\s+((?:https?://)?(?:www\.)?[A-Za-z0-9.-]+\.[A-Za-z]{2,}/?)",
+        str(text or ""),
+        re.IGNORECASE,
+    )
+    if not match:
+        return ""
+    link = match.group(1)
+    site = re.match(
+        r"(?:https?://)?(?:www\.)?deltadental(?:of)?([a-z]+)\.(?:com|org|net)/?$",
+        link,
+        re.IGNORECASE,
+    )
+    if site:
+        return "DD of " + site.group(1).upper()
+    return link.rstrip("/")
+
+
+def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
+    """Fields read from a DD ToolKit PDF. Field mappings are added per field.
+
+    Only DD ToolKit mappings fill fields here; DD INS readers are not used as
+    a fallback. Image-only pages are read with OCR (--psm 6, as DD INS).
+    """
+    text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
+    found = {"_plan_notes": []}
+    ocr_text, ocr_pages = _ocr_image_only_pages_words(
+        pdf_bytes, page_word_lists, _DD_TOOLKIT_OCR_MAX_PAGES, config="--psm 6"
+    )
+    # Text pages plus OCR'd screenshot pages, in page order, for layout readers.
+    layout_pages = [
+        ocr_pages.get(index, words) for index, words in enumerate(page_word_lists)
+    ]
+    if ocr_text:
+        text = ocr_text + "\n" + text
+    # Member Alternate ID replaces the link Subscriber ID.
+    member_id = _dd_toolkit_member_alternate_id(text)
+    if member_id:
+        found["_override_pms_subscriber_id"] = member_id
+    company = _dd_toolkit_insurance_company(text)
+    if company:
+        found["insurance_company_phone"] = company
+    group_name = _dd_toolkit_label_value(layout_pages, "Client Name")
+    if group_name:
+        found["group_name"] = group_name
+    group_number = _dd_toolkit_label_value(layout_pages, "Client Number")
+    if group_number:
+        found["group_number"] = group_number
+    effective = _dd_toolkit_eligible_since(
+        _dd_toolkit_label_value(layout_pages, "Currently Eligible")
+    )
+    if effective:
+        found["effective_date_of_plan"] = effective
+    benefit_year = _dd_toolkit_benefit_period(text)
+    if benefit_year:
+        found["calendar_or_fiscal_year"] = benefit_year
+    # Maximum table, General row, Individual (used/max): Annual Max Amount is
+    # the value after "/"; Annual Max Remaining is max minus used.
+    max_used, annual_max = _dd_toolkit_used_max(text, "Maximum")
+    if annual_max:
+        found["annual_max_amount"] = annual_max
+    max_remaining = _dd_toolkit_remaining(max_used, annual_max)
+    if max_remaining:
+        found["annual_max_remaining"] = max_remaining
+    # Deductible table, General row, Individual (met/ded): Individual
+    # Deductible is the value after "/"; Remaining is deductible minus met.
+    deductible_met, deductible = _dd_toolkit_used_max(text, "Deductible")
+    if deductible:
+        found["individual_deductible"] = deductible
+    deductible_remaining = _dd_toolkit_remaining(deductible_met, deductible)
+    if deductible_remaining:
+        found["individual_deductible_met"] = deductible_remaining
+    # Same row, Family (met/ded) column.
+    family_met, family_deductible = _dd_toolkit_used_max(
+        text, "Deductible", column="family"
+    )
+    if family_deductible:
+        found["family_deductible"] = family_deductible
+    family_remaining = _dd_toolkit_remaining(family_met, family_deductible)
+    if family_remaining:
+        found["family_deductible_met"] = family_remaining
+    deductible_applies = _dd_toolkit_deductible_applies_to(layout_pages)
+    if deductible_applies:
+        found["deductible_applies_to"] = deductible_applies
+    # Maximum table's "applies to" text, kept as printed.
+    max_applies = _dd_toolkit_deductible_applies_to(layout_pages, "maximum")
+    if max_applies:
+        found["preventative_subject_to_annual_max"] = max_applies
+    # Benefit Breakdown "%" column per code.
+    preventative = _dd_toolkit_code_percent(text, "D1110")
+    if preventative:
+        found["preventative"] = preventative
+    basic = _dd_toolkit_code_percent(text, "D2140")
+    if basic:
+        found["basic"] = basic
+    major = _dd_toolkit_code_percent(text, "D5110")
+    if major:
+        found["major"] = major
+    endo = _dd_toolkit_code_percent(text, "D3310")
+    if endo:
+        found["endo"] = endo
+    perio = _dd_toolkit_code_percent(text, "D4341")
+    if perio:
+        found["perio"] = perio
+    oral_surgery = _dd_toolkit_code_percent(text, "D7210")
+    if oral_surgery:
+        found["oral_surgery"] = oral_surgery
+    missing_tooth = _dd_toolkit_missing_tooth_clause(text)
+    if missing_tooth:
+        found["missing_tooth_clause"] = missing_tooth
+    # Benefit Breakdown Diagnostic table, Waiting Period Met Date column.
+    waiting = _dd_toolkit_table_met_date(text, "Diagnostic")
+    if waiting:
+        found["waiting_periods"] = waiting
+    cob = _dd_toolkit_cob_payment_option(text)
+    if cob:
+        found["coordination_of_benefits"] = cob
+    # Frequencies table: Percentage sub column from the Benefit Breakdown
+    # "%" column of the code's row.
+    periodic_exams = _dd_toolkit_code_percent(text, "D0120")
+    if periodic_exams:
+        found["periodic_exams"] = periodic_exams
+    # Limitations sub column: the notes under the code's table.
+    diagnostic_notes = " ".join(_dd_toolkit_section_notes(text, "Diagnostic"))
+    if diagnostic_notes:
+        found["periodic_exams_limitations"] = diagnostic_notes
+    limited_exams = _dd_toolkit_code_percent(text, "D0140")
+    if limited_exams:
+        found["limited_exams"] = limited_exams
+    if diagnostic_notes:
+        found["limited_exams_limitations"] = diagnostic_notes
+    # FMX/Pano: D0210, else D0330 (All Other Radiographs table).
+    fmx_pano = _dd_toolkit_code_percent(text, "D0210") or _dd_toolkit_code_percent(
+        text, "D0330"
+    )
+    if fmx_pano:
+        found["fmx_pano_frequency"] = fmx_pano
+    radiograph_note_list = _dd_toolkit_section_notes(text, "All Other Radiographs")
+    radiograph_notes = " ".join(radiograph_note_list)
+    if radiograph_notes:
+        found["fmx_pano_frequency_limitations"] = radiograph_notes
+    fmx_pano_shared = _dd_toolkit_fmx_pano_shared(radiograph_note_list)
+    if fmx_pano_shared:
+        found["fmx_pano_shared_freq"] = fmx_pano_shared
+    pas = _dd_toolkit_code_percent(text, "D0220")
+    if pas:
+        found["pas_d0220"] = pas
+    if pas or radiograph_note_list:
+        found["pas_d0220_limitations"] = _dd_toolkit_pa_limitation(radiograph_note_list)
+    bitewings = _dd_toolkit_code_percent(text, "D0274")
+    if bitewings:
+        found["bitewings_d0274"] = bitewings
+    # Limitations: the table's first note.
+    bitewing_notes = _dd_toolkit_section_notes(text, "Bitewing Radiographs")
+    if bitewing_notes:
+        found["bitewings_d0274_limitations"] = bitewing_notes[0]
+    # Prophy: D1110 in the Preventive table; Limitations is the table's
+    # first note (the prophylaxis one).
+    prophy = _dd_toolkit_code_percent(text, "D1110")
+    if prophy:
+        found["prophy_coverage"] = prophy
+    preventive_notes = _dd_toolkit_section_notes(text, "Preventive")
+    if preventive_notes:
+        found["prophy_limitations"] = preventive_notes[0]
+    # Fluoride: D1206 in the Preventive table; Limitations is the table's
+    # third note (the fluoride one).
+    fluoride = _dd_toolkit_code_percent(text, "D1206")
+    if fluoride:
+        found["fluoride_d1206"] = fluoride
+    if len(preventive_notes) >= 3:
+        found["fluoride_d1206_limitations"] = preventive_notes[2]
+        fluoride_age = _dd_toolkit_note_age_limit(preventive_notes[2])
+        if fluoride_age:
+            found["age_limit_fluoride"] = fluoride_age
+    sealants = _dd_toolkit_code_percent(text, "D1351")
+    if sealants:
+        found["sealants_d1351"] = sealants
+    sealant_notes = " ".join(_dd_toolkit_section_notes(text, "Sealants"))
+    sealant_frequency = _dd_toolkit_frequency_clause(sealant_notes)
+    if sealant_frequency:
+        found["sealants_limitations"] = sealant_frequency
+    sealant_age = _dd_toolkit_note_ages(sealant_notes)
+    if sealant_age:
+        found["age_limit_sealants"] = sealant_age
+    perm_molars = _dd_toolkit_perm_molars(sealant_notes)
+    if perm_molars:
+        found["perm_molars_only"] = perm_molars
+    payor_id = _dd_toolkit_payor_id(text)
+    if payor_id:
+        found["payer_id"] = payor_id
+    address = _dd_toolkit_mailing_address(layout_pages)
+    if address:
+        found["insurance_mailing_address"] = address
+    return text, found
+
+
 def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     """Fields read from a DD INS PDF. Field mappings are added per field.
 
@@ -6046,6 +6791,8 @@ def pdf_reader_for_source(source):
         return extract_metlife_fields_from_pdf_bytes
     if source == PDF_SOURCE_DD_INS:
         return extract_dd_ins_fields_from_pdf_bytes
+    if source == PDF_SOURCE_DD_TOOLKIT:
+        return extract_dd_toolkit_fields_from_pdf_bytes
     return extract_fields_from_pdf_bytes
 
 
@@ -6361,6 +7108,9 @@ def extract_fields_from_pdf_bytes(pdf_bytes):
         plan_id = _plan_id_from_words(words)
         if plan_id:
             found["plan_id"] = plan_id
+    wrapped_group_no = _group_no_wrapped_from_words(page_word_lists)
+    if wrapped_group_no:
+        found["group_number"] = wrapped_group_no
     if not found.get("group_number"):
         group_no = _group_no_from_words(words)
         if group_no:
@@ -6939,6 +7689,8 @@ def ev_required_field_keys(source=""):
     """EV inputs that must be filled for the selected PDF source."""
     if source == PDF_SOURCE_DD_INS:
         return DD_INS_EV_FORM_FIELD_KEYS
+    if source == PDF_SOURCE_DD_TOOLKIT:
+        return DD_TOOLKIT_EV_FORM_FIELD_KEYS
     if source == PDF_SOURCE_METLIFE:
         return tuple(key for key in EV_FORM_FIELD_KEYS if key != "plan_id")
     return EV_FORM_FIELD_KEYS
@@ -8086,18 +8838,26 @@ PAGE_TEMPLATE = """
         }
 
         const ddInsEvKeys = new Set({{ dd_ins_ev_field_keys | tojson }});
+        const ddToolkitEvKeys = new Set({{ dd_toolkit_ev_field_keys | tojson }});
 
         function fieldIsRequired(input, scope) {
             const source = document.getElementById('pdf_source');
             const sourceValue = source ? source.value : '';
             if (
                 input && input.id === 'plan_id' &&
-                (sourceValue === 'metlife' || sourceValue === 'dd_ins')
+                (
+                    sourceValue === 'metlife' ||
+                    sourceValue === 'dd_ins' ||
+                    sourceValue === 'dd_toolkit'
+                )
             ) {
                 return false;
             }
             if (input && scope === 'ev' && sourceValue === 'dd_ins') {
                 return ddInsEvKeys.has(input.id);
+            }
+            if (input && scope === 'ev' && sourceValue === 'dd_toolkit') {
+                return ddToolkitEvKeys.has(input.id);
             }
             return true;
         }
@@ -8720,6 +9480,7 @@ def render_page(values, error=""):
         date_fields=DATE_FIELD_KEYS,
         ev_field_keys=EV_FORM_FIELD_KEYS,
         dd_ins_ev_field_keys=list(DD_INS_EV_FORM_FIELD_KEYS),
+        dd_toolkit_ev_field_keys=list(DD_TOOLKIT_EV_FORM_FIELD_KEYS),
         pdf_source_payers=PDF_SOURCE_PAYERS,
         ev_plan_note_fields=list(EV_PLAN_NOTE_FIELD_KEYS),
         placeholders={},
