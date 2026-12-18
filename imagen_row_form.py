@@ -5123,6 +5123,44 @@ def _dd_ins_mailing_address(text):
     return ""
 
 
+_DD_INS_PHONE_NUMBER_RE = re.compile(
+    r"(?:\b1[\s.-]?)?\(?\b\d{3}\)?[\s.-]*\d{3}[\s.-]+\d{4}\b"
+)
+
+
+def _dd_ins_insurance_company_phone(text):
+    """"Company, phone" from the "Claims mailing address" section.
+
+        Claims mailing address
+        Delta Dental Insurance Company      <- company (first line)
+        P.O. Box 1809
+        Alpharetta, GA 30023-1809
+        1-800-521-2651                      <- phone (line above payer ID)
+        Claim payer ID: 94276
+
+    gives "Delta Dental Insurance Company, 1-800-521-2651". The phone is used
+    only when the line above "Claim payer ID" has a phone number; otherwise
+    the company name alone is returned.
+    """
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    for index, line in enumerate(lines):
+        if not re.fullmatch(r"claims?\s+mailing\s+address\s*:?", line, re.IGNORECASE):
+            continue
+        block = [value for value in lines[index + 1:index + 9] if value]
+        if not block:
+            continue
+        company = _clean_extracted(block[0])
+        phone = ""
+        for previous, value in zip(block, block[1:]):
+            if re.match(r"claim\s+payer\s+id\b", value, re.IGNORECASE):
+                match = _DD_INS_PHONE_NUMBER_RE.search(previous)
+                phone = match.group(0).strip() if match else ""
+                break
+        if company:
+            return f"{company}, {phone}" if phone else company
+    return ""
+
+
 def _dd_ins_claim_payer_id(text):
     """Value after "Claim payer ID:" ("Claim payer ID: 94276" -> "94276")."""
     match = re.search(
@@ -5224,6 +5262,52 @@ def _dd_ins_procedure_percent(text, code):
         if percent:
             return percent
     return ""
+
+
+def _dd_ins_covered_answer(text, code):
+    """"Covered" when the code's Benefits search block has a percentage,
+    else "Not Covered"."""
+    return "Covered" if _dd_ins_procedure_percent(text, code) else "Not Covered"
+
+
+def _dd_ins_has_code(text, code):
+    """True when a Benefits search line starts with the code."""
+    code_re = _dd_ins_code_token_re(code)
+    return any(code_re.match(line) for line in str(text or "").splitlines())
+
+
+def _dd_ins_quads_allowed(limitation):
+    """Sentence of the D4341 Limitation that mentions "quads", else "No Limit".
+
+    Only the word quad/quads counts; "once per quadrant" is a frequency, not
+    a per-day quad count.
+    """
+    for sentence in re.split(r"(?<=\.)\s+", str(limitation or "")):
+        if re.search(r"\bquads?\b", sentence, re.IGNORECASE):
+            return _clean_extracted(sentence)
+    return "No Limit"
+
+
+def _dd_ins_limitation_codes(limitation):
+    """Procedure codes named in a Limitation ("D1110, D1120" -> {...})."""
+    return {code.upper() for code in re.findall(r"\bD\d{4}\b", str(limitation or ""), re.I)}
+
+
+def _dd_ins_d4910_combined_d1110(d4910_limit, d1110_limit):
+    """"Yes" when the D4910 and D1110 Limitations name each other's code
+    (D1110 in the D4910 Limitation, or D4910 in the D1110 Limitation)."""
+    if not d4910_limit and not d1110_limit:
+        return ""
+    combined = "D1110" in _dd_ins_limitation_codes(d4910_limit) or (
+        "D4910" in _dd_ins_limitation_codes(d1110_limit)
+    )
+    return "Yes" if combined else "No"
+
+
+def _dd_ins_crowns_downgrade(text):
+    """Covered answer from D2740; D2751 when D2740 is not in the PDF."""
+    code = "D2740" if _dd_ins_has_code(text, "D2740") else "D2751"
+    return _dd_ins_covered_answer(text, code)
 
 
 def _dd_ins_procedure_subtext(text, code):
@@ -7157,6 +7241,9 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     payer_id = _dd_ins_claim_payer_id(text)
     if payer_id:
         found["payer_id"] = payer_id
+    company_phone = _dd_ins_insurance_company_phone(text)
+    if company_phone:
+        found["insurance_company_phone"] = company_phone
     # Plan provisions table: Provisions "COB Rule" -> its Description.
     # The table reader is shared with MetLife (same key/description layout).
     cob_rule = _metlife_provision_value(page_word_lists, "cob rule")
@@ -7342,6 +7429,7 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     composite_limit = _dd_ins_procedure_limitation(layout_pages, "D2391", member_type)
     if composite_limit:
         found["posterior_composite_d2391_limitations"] = composite_limit
+    found["downgrades_posterior_composites"] = "Yes" if composite else "No"
     # The text layer prints D2740 as "02740".
     crown = _dd_ins_procedure_percent(text, "D2740")
     if crown:
@@ -7349,6 +7437,10 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     crown_limit = _dd_ins_procedure_limitation(layout_pages, "D2740", member_type)
     if crown_limit:
         found["crown_d2740_limitations"] = crown_limit
+    # Crowns Downgrade: "Covered" when D2740 (else D2751) has a percentage.
+    found["crowns_downgrade"] = _dd_ins_crowns_downgrade(text)
+    # DD INS pays crowns on the seat date.
+    found["paid_at_prep_or_seat"] = "Seat Date"
     # The text layer prints D2950 as "02950".
     buildup = _dd_ins_procedure_percent(text, "D2950")
     if buildup:
@@ -7383,8 +7475,12 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     perio_maint_limit = _dd_ins_procedure_limitation(layout_pages, "D4910", member_type)
     if perio_maint_limit:
         found["perio_maint_limitations"] = perio_maint_limit
-        # One merged cell on the form; it shows the same D4910 Limitation.
-        found["frequency_d4910_d1110"] = perio_maint_limit
+    d4910_d1110 = _dd_ins_d4910_combined_d1110(
+        perio_maint_limit,
+        _dd_ins_procedure_limitation(layout_pages, "D1110", member_type),
+    )
+    if d4910_d1110:
+        found["frequency_d4910_d1110"] = d4910_d1110
     # The text layer prints D4341 as "04341".
     srp = _dd_ins_procedure_percent(text, "D4341")
     if srp:
@@ -7392,10 +7488,11 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     srp_limit = _dd_ins_procedure_limitation(layout_pages, "D4341", member_type)
     if srp_limit:
         found["srp_d4341_limitations"] = srp_limit
-    # Quads per day: "No Limit" when the D4341 limitation says "No
-    # Limitation"; otherwise left blank for the user.
-    if re.search(r"\bno\s+limitations?\b", srp_limit, re.IGNORECASE):
-        found["quads_allowed_one_day"] = "No Limit"
+    # D4381 Arestin: both cells say "Covered" when D4341 has a percentage.
+    arestin = "Covered" if srp else "Not Covered"
+    found["arestin_d4381"] = arestin
+    found["arestin_d4381_limitations"] = arestin
+    found["quads_allowed_one_day"] = _dd_ins_quads_allowed(srp_limit)
     denture = _dd_ins_procedure_percent(text, "D5110")
     if denture:
         found["denture_d5110"] = denture

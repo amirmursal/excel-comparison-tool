@@ -4300,6 +4300,73 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "D1110-Twice per year; D1120-Once per year",
         )
 
+    def test_dd_ins_covered_answer_from_percentage(self):
+        text = "02740 50%\nContract benefit level\n04341 Not covered\n"
+        self.assertEqual(imagen_row_form._dd_ins_covered_answer(text, "D2740"), "Covered")
+        self.assertEqual(
+            imagen_row_form._dd_ins_covered_answer(text, "D4341"), "Not Covered"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_covered_answer("", "D2740"), "Not Covered")
+
+    def test_dd_ins_quads_allowed_from_d4341_limitation(self):
+        quads = imagen_row_form._dd_ins_quads_allowed
+        self.assertEqual(
+            quads("Requires charting. Limited to 2 quads per day. Limitations apply"),
+            "Limited to 2 quads per day.",
+        )
+        self.assertEqual(
+            quads("Benefit is limited to once per quadrant within a 24 month period."),
+            "No Limit",
+        )
+        self.assertEqual(quads("No Limitation"), "No Limit")
+        self.assertEqual(quads(""), "No Limit")
+
+    def test_dd_ins_insurance_company_phone(self):
+        company_phone = imagen_row_form._dd_ins_insurance_company_phone
+        block = (
+            "Claims mailing address\nDelta Dental Insurance Company\nP.O. Box 1809\n"
+            "Alpharetta, GA 30023-1809\n{phone}Claim payer ID: 94276\n"
+        )
+        self.assertEqual(
+            company_phone(block.format(phone="1-800-521-2651\n")),
+            "Delta Dental Insurance Company, 1-800-521-2651",
+        )
+        self.assertEqual(
+            company_phone(block.format(phone="Phone: (800) 521-2651\n")),
+            "Delta Dental Insurance Company, (800) 521-2651",
+        )
+        # No phone above the payer ID line: the ZIP is not read as a phone.
+        self.assertEqual(company_phone(block.format(phone="")), "Delta Dental Insurance Company")
+        self.assertEqual(company_phone("no section here"), "")
+
+    def test_dd_ins_d4910_combined_d1110(self):
+        combined = imagen_row_form._dd_ins_d4910_combined_d1110
+        self.assertEqual(
+            combined(
+                "Benefit is limited to two of either D4910 or D4346 within a calendar year",
+                "Benefit is limited to two of any prophylaxis procedures for codes "
+                "D1110, D1120, D4346, and D4355.",
+            ),
+            "No",
+        )
+        self.assertEqual(
+            combined("Limited to two of D4910, D1110 per year", "Twice per year"), "Yes"
+        )
+        self.assertEqual(
+            combined("Twice per year", "Two of D1110, D1120, D4910 per year"), "Yes"
+        )
+        self.assertEqual(combined("", ""), "")
+
+    def test_dd_ins_crowns_downgrade_falls_back_to_d2751(self):
+        downgrade = imagen_row_form._dd_ins_crowns_downgrade
+        # D2740 present wins, even without a percentage.
+        self.assertEqual(downgrade("02740 Not covered\n02751 50%\n"), "Not Covered")
+        self.assertEqual(downgrade("02740 50%\n"), "Covered")
+        # No D2740: D2751 decides.
+        self.assertEqual(downgrade("02751 50%\n"), "Covered")
+        self.assertEqual(downgrade("02751 Not covered\n"), "Not Covered")
+        self.assertEqual(downgrade(""), "Not Covered")
+
     def test_dd_ins_fluoride_reads_d1206_and_d1208(self):
         text = "01206 100%\nContract benefit level\n01208 100%\n"
         percents = [
@@ -4573,7 +4640,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         found = extract("No Limitation on quadrants per day. Limitations apply")
         self.assertEqual(found["quads_allowed_one_day"], "No Limit")
         found = extract("Benefit is limited to once per quadrant within a 24 month period.")
-        self.assertNotIn("quads_allowed_one_day", found)
+        self.assertEqual(found["quads_allowed_one_day"], "No Limit")
         self.assertEqual(
             found["srp_d4341_limitations"],
             "Benefit is limited to once per quadrant within a 24 month period.",
