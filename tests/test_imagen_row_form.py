@@ -3489,6 +3489,71 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "No info on web",
         )
 
+    def test_dd_toolkit_used_max_row_stays_in_its_table(self):
+        # First pass lost the shaded Deductible row; the second pass has it.
+        text = (
+            "Maximum Individual (used/max) Family (used/max)\n"
+            "General $ 152.00 /$ 1000.00\n"
+            "applies to Benefit Periods\n"
+            "Deductible Individual (met/ded) Family (met/ded)\n"
+            "applies to Benefit Periods\n"
+            "Maximum Individual (used/max) Family (used/max)\n"
+            "General $ 152.00 /$ 1000.00\n"
+            "applies to Benefit Periods\n"
+            "Deductible Individual (met/ded) Family (met/ded)\n"
+            "General $ 0.00 / $ 50.00 S$ 0.00 / $ 150.00\n"
+            "applics to Benefit Periods\n"
+        )
+        used_max = imagen_row_form._dd_toolkit_used_max
+        self.assertEqual(used_max(text, "Deductible"), ("$0.00", "$50.00"))
+        self.assertEqual(used_max(text, "Deductible", column="family"), ("$0.00", "$150.00"))
+        self.assertEqual(used_max(text, "Maximum"), ("$152.00", "$1000.00"))
+
+    def test_dd_toolkit_section_notes_skip_ocr_garbage_and_ocr_bullets(self):
+        text = (
+            "Benefit Breakdown\n"
+            "Preventive\n"
+            "Dionne id\n"
+            "* Prophylaxes (cleanings) are payable twice per calendar year.\n"
+            "¢ Fluoride treatments are payable twice per calendar year.\n"
+            "Bitewing Radiographs\n"
+            "Endodontics\n"
+            "Periodontics\n"
+            "e Root planing is payable once per quadrant.\n"
+            "Member Details\n"
+        )
+        notes = imagen_row_form._dd_toolkit_section_notes
+        self.assertEqual(
+            notes(text, "Preventive"),
+            [
+                "Prophylaxes (cleanings) are payable twice per calendar year.",
+                "Fluoride treatments are payable twice per calendar year.",
+            ],
+        )
+        self.assertEqual(notes(text, "Endodontics"), [])
+        self.assertEqual(notes(text, "Periodontics"), ["Root planing is payable once per quadrant."])
+
+    def test_dd_toolkit_code_percent_ocr_lookalikes(self):
+        text = (
+            "Benefit Breakdown\n"
+            "DILI0 Cleaning 100% N/A\n"
+            "1D2740 Crown 50% N/A\n"
+            "DS5110 Denture 50% N/A\n"
+            "b2920 Recement 80% NIA\n"
+            "'D2140 Amalgam | 80% N/A\n"
+            "0120 Oral Exam 100% N/A\n"
+            "D239] Resin 80% N/A\n"
+            "Member Details\n"
+        )
+        percent = imagen_row_form._dd_toolkit_code_percent
+        self.assertEqual(percent(text, "D1110"), "100%")
+        self.assertEqual(percent(text, "D2740"), "50%")
+        self.assertEqual(percent(text, "D5110"), "50%")
+        self.assertEqual(percent(text, "D2920"), "80%")
+        self.assertEqual(percent(text, "D2140"), "80%")
+        self.assertEqual(percent(text, "D0120"), "100%")
+        self.assertEqual(percent(text, "D2391"), "80%")
+
     def test_dd_toolkit_notes_frequency(self):
         freq = imagen_row_form._dd_toolkit_notes_frequency
         self.assertEqual(

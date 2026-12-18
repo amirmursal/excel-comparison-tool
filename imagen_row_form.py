@@ -2318,8 +2318,44 @@ def _ocr_image_only_pages_text(
 _OCR_RESOLUTION = 300
 
 
+def _ocr_without_table_lines(image, min_length=60):
+    """Grayscale image with long horizontal / vertical dark runs (table
+    borders) turned white. Bordered table cells OCR badly otherwise ("D0120
+    | Oral Exam | 100%" comes out as noise). min_length is in pixels.
+    """
+    import numpy as np
+    from PIL import Image
+
+    gray = np.asarray(image.convert("L")).copy()
+    dark = gray < 160
+    for transpose in (False, True):
+        cells = dark.T if transpose else dark
+        rows, cols = cells.shape
+        if cols < min_length:
+            continue
+        sums = np.cumsum(np.pad(cells.astype(np.int32), ((0, 0), (1, 0))), axis=1)
+        # full[r, j]: pixels j .. j + min_length - 1 are all dark.
+        full = (sums[:, min_length:] - sums[:, :-min_length]) == min_length
+        # Spread each full window back over its pixels.
+        marks = np.zeros((rows, cols + 1), dtype=np.int32)
+        marks[:, : full.shape[1]] += full
+        marks[:, min_length : min_length + full.shape[1]] -= full
+        line = np.cumsum(marks, axis=1)[:, :cols] > 0
+        if transpose:
+            line = line.T
+        gray[line] = 255
+    return Image.fromarray(gray)
+
+
 def _ocr_image_only_pages_words(
-    pdf_bytes, page_word_lists, max_pages, config="", max_text_words=0
+    pdf_bytes,
+    page_word_lists,
+    max_pages,
+    config="",
+    max_text_words=0,
+    resolution=None,
+    only_pages=None,
+    preprocess=None,
 ):
     """OCR of the first image-only pages as (text, {page_index: words}).
 
@@ -2329,31 +2365,49 @@ def _ocr_image_only_pages_words(
     OCR fails.
     """
     # max_text_words lets a screenshot page with a few text-layer words (a
-    # logo, a stamp) still count as image-only.
+    # logo, a stamp, table-border dashes) still count as image-only. Words
+    # without a letter or digit ("-") are not counted then.
+    def text_word_count(words):
+        if not max_text_words:
+            return len(words or [])
+        return sum(
+            1 for word in words or [] if re.search(r"[A-Za-z0-9]", str(word.get("text", "")))
+        )
+
     candidates = [
         i
         for i, words in enumerate(page_word_lists or [])
-        if len(words or []) <= max_text_words
+        if text_word_count(words) <= max_text_words
+        and (only_pages is None or i in only_pages)
     ]
     if not candidates:
         return "", {}
+    resolution = resolution or _OCR_RESOLUTION
     try:
         import pdfplumber
         import pytesseract
     except ImportError:
         return "", {}
-    scale = 72.0 / _OCR_RESOLUTION
+    scale = 72.0 / resolution
     texts = []
     pages = {}
     try:
         with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            # With max_text_words, pages whose text is drawn as vector
+            # outlines (curves, no image) are OCR'd too.
             chosen = [
                 i
                 for i in candidates
-                if i < len(pdf.pages) and pdf.pages[i].images
+                if i < len(pdf.pages)
+                and (
+                    pdf.pages[i].images
+                    or (max_text_words and pdf.pages[i].curves)
+                )
             ][:max_pages]
             for page_index in chosen:
-                image = pdf.pages[page_index].to_image(resolution=_OCR_RESOLUTION).original
+                image = pdf.pages[page_index].to_image(resolution=resolution).original
+                if preprocess:
+                    image = preprocess(image)
                 data = pytesseract.image_to_data(
                     image, config=config, output_type=pytesseract.Output.DICT
                 )
@@ -6104,7 +6158,7 @@ _DD_INS_HEADER_READERS = (
 )
 
 
-_DD_TOOLKIT_OCR_MAX_PAGES = 8
+_DD_TOOLKIT_OCR_MAX_PAGES = 20
 
 
 def _dd_toolkit_member_alternate_id(text):
@@ -6216,26 +6270,34 @@ def _dd_toolkit_used_max(text, section_label, row_label="General", column="indiv
     "$90.40" / "$1800.00".
     """
     text = str(text or "")
-    header = re.search(
+    money = r"\$\s*([\d,]+(?:\.\d{2})?)"
+    pair = rf"{money}\s*[/I|l]\s*{money}"
+    # The row is looked for only inside its own table (up to "applies to"),
+    # so a row OCR dropped is not taken from the next table. A later copy of
+    # the table (a second OCR pass) is tried next.
+    for header in re.finditer(
         rf"\b{section_label}\s+Individual\s*\((?:used|met)\s*/\s*(?:max|ded)\)",
         text,
         re.IGNORECASE,
-    )
-    if not header:
-        return "", ""
-    money = r"\$\s*([\d,]+(?:\.\d{2})?)"
-    pair = rf"{money}\s*[/I|l]\s*{money}"
-    row = re.search(
-        rf"\b{re.escape(row_label)}\s+{pair}(?:[ \t]+{pair})?",
-        text[header.end():],
-        re.IGNORECASE,
-    )
-    if not row:
-        return "", ""
-    first = 3 if column == "family" else 1
-    if not row.group(first):
-        return "", ""
-    return "$" + row.group(first), "$" + row.group(first + 1)
+    ):
+        table = text[header.end():]
+        # "applies to" (OCR: "applics to").
+        end = re.search(r"\bappl\w{1,3}\s+to\b", table, re.IGNORECASE)
+        if end:
+            table = table[:end.start()]
+        row = re.search(
+            # OCR can print "$" as "S$".
+            rf"\b{re.escape(row_label)}\s+{pair}(?:[ \t]+S?{pair})?",
+            table,
+            re.IGNORECASE,
+        )
+        if not row:
+            continue
+        first = 3 if column == "family" else 1
+        if not row.group(first):
+            return "", ""
+        return "$" + row.group(first), "$" + row.group(first + 1)
+    return "", ""
 
 
 def _dd_toolkit_deductible_applies_to(page_word_lists, table="deductible"):
@@ -6313,10 +6375,32 @@ def _dd_toolkit_benefit_breakdown_text(text):
     if not start:
         return ""
     section = text[start.end():]
-    end = re.search(r"\bMember\s+Details\b", section, re.IGNORECASE)
+    # OCR can garble "Member Details" ("M e m be r Deta I Iso"), so the
+    # next printout sections end it too.
+    end = re.search(
+        r"\bMember\s+Details\b|\bAll\s+Family\s+Members\b|\bMember\s+Alternate\s+ID\b"
+        r"|^Routine\s+Procedures\b|^Coverages\b|^Exclusions\s+And\s+Limitations\b",
+        section,
+        re.IGNORECASE | re.MULTILINE,
+    )
     return section[:end.start()] if end else section
 
 
+def _dd_toolkit_benefit_breakdown_blocks(text):
+    """Every Benefit Breakdown section in text (a second OCR pass is
+    appended as its own block), first one first.
+    """
+    text = str(text or "")
+    blocks = []
+    for start in re.finditer(r"\bBenefit\s+Breakdown\b", text, re.IGNORECASE):
+        block = _dd_toolkit_benefit_breakdown_text(text[start.start():])
+        if block:
+            blocks.append(block)
+    return blocks
+
+
+# Note bullet: "•", or what OCR reads it as ("*", "+", "¢", "«", "°", "e").
+_DD_TOOLKIT_BULLET_RE = re.compile(r"^(?:[•*+¢«°·]\s*|e\s+(?=[A-Z]))")
 _DD_TOOLKIT_PAGE_LINE_RE = re.compile(
     r"\bPage\s+\d+\s*$|^Patient\s+Name:", re.IGNORECASE
 )
@@ -6324,14 +6408,37 @@ _DD_TOOLKIT_PAGE_LINE_RE = re.compile(
 _DD_TOOLKIT_CODE_ROW_RE = re.compile(r"\d\s*%|\bnot\s+covered\b", re.IGNORECASE)
 
 
-def _dd_toolkit_section_notes(text, section):
-    """Bullet notes ("• ...") under a Benefit Breakdown table heading.
+# Benefit Breakdown table headings, in printed order.
+_DD_TOOLKIT_TABLE_HEADINGS = (
+    "Diagnostic",
+    "Preventive",
+    "Bitewing Radiographs",
+    "All Other Radiographs",
+    "Brush Biopsy",
+    "Sealants",
+    "Minor Restorative",
+    "Major Restorative",
+    "Endodontics",
+    "Periodontics",
+    "Relines and Repairs",
+    "Simple Extractions",
+    "Other Oral Surgery",
+    "TMD",
+    "Other Basic Services",
+    "Prosthodontics",
+    "Implants",
+    "Orthodontic Services",
+)
+_DD_TOOLKIT_TABLE_HEADING_RE = re.compile(
+    r"^(?:%s)(?:\s+%%.*)?\s*$"
+    % "|".join(re.escape(name).replace(r"\ ", r"\s+") for name in _DD_TOOLKIT_TABLE_HEADINGS),
+    re.IGNORECASE,
+)
 
-    Notes follow the code rows; a wrapped note continues on a line starting
-    in lower case. Reading stops at the first other line after the notes
-    (the next table heading).
-    """
-    lines = [line.strip() for line in _dd_toolkit_benefit_breakdown_text(text).splitlines()]
+
+def _dd_toolkit_block_notes(block, section):
+    """Notes under one table heading in one Benefit Breakdown block."""
+    lines = [line.strip() for line in block.splitlines()]
     # A heading may carry its column names: "Diagnostic % Waiting Period Met Date".
     heading = re.compile(rf"^{re.escape(section)}(?:\s+%.*)?\s*$", re.IGNORECASE)
     for index, line in enumerate(lines):
@@ -6346,15 +6453,32 @@ def _dd_toolkit_section_notes(text, section):
                 # Table border noise ("I"), page footer, or the repeated
                 # patient header between pages.
                 continue
-            if value.startswith("•"):
-                notes.append(value.lstrip("• ").strip())
+            bullet = _DD_TOOLKIT_BULLET_RE.match(value)
+            if bullet:
+                notes.append(value[bullet.end():].strip())
             elif notes and value[:1].islower():
                 notes[-1] = f"{notes[-1]} {value}"
-            elif notes or not _DD_TOOLKIT_CODE_ROW_RE.search(value):
+            elif notes or _DD_TOOLKIT_TABLE_HEADING_RE.match(value):
                 # After the notes, or the next table heading when this
                 # table has no notes.
                 break
+            # Otherwise a code row, or a row OCR garbled: keep looking.
         return notes
+    return []
+
+
+def _dd_toolkit_section_notes(text, section):
+    """Bullet notes ("• ...") under a Benefit Breakdown table heading.
+
+    Notes follow the code rows; a wrapped note continues on a line starting
+    in lower case. Reading stops at the first other line after the notes,
+    or at the next table heading. When the first Benefit Breakdown block has
+    none, a later block (second OCR pass) is tried.
+    """
+    for block in _dd_toolkit_benefit_breakdown_blocks(text):
+        notes = _dd_toolkit_block_notes(block, section)
+        if notes:
+            return notes
     return []
 
 
@@ -6723,6 +6847,26 @@ def _dd_toolkit_d4910_combined(notes):
     return {"periodontal": "Yes", "additional": "No"}.get(kind, "No info on web")
 
 
+def _dd_toolkit_breakdown_page_indexes(ocr_pages):
+    """OCR'd page indexes from the one with "Benefit Breakdown" up to the
+    member details printout (Member Alternate ID / Routine Procedures).
+    """
+    indexes = []
+    started = False
+    for index in sorted(ocr_pages or {}):
+        page_text = " ".join(str(w.get("text", "")) for w in ocr_pages[index])
+        if not started and re.search(r"\bBenefit\s+Breakdown\b", page_text, re.IGNORECASE):
+            started = True
+        if not started:
+            continue
+        if indexes and re.search(
+            r"\bAlternate\s+ID\b|\bRoutine\s+Procedures\b", page_text, re.IGNORECASE
+        ):
+            break
+        indexes.append(index)
+    return set(indexes)
+
+
 def _dd_toolkit_code_percent(text, code):
     """"%" column for a code row in Benefit Breakdown.
 
@@ -6731,11 +6875,28 @@ def _dd_toolkit_code_percent(text, code):
     codes (1 -> l/I, 0 -> O) and sometimes prints table borders before them
     ("[D1351 I Sealant", "]D0120 I Oral Exam", "I D7140 I Extraction").
     """
-    digits = _dd_ins_code_token_re(code).pattern
-    # Reuse the lookalike digits; allow a border character before the code.
-    code_pattern = digits.replace(r"^\s*", r"^\s*(?:[\[\]|IJ]\s*)?", 1)
+    # Lookalikes from the text layer and OCR: 0 -> O/o, 1 -> I/l/L/i/|/]/!,
+    # 5 -> S, 8 -> B. The D can be read as 0/O/b, get an extra S/O after it
+    # ("DS5110", "DO0350"), or be dropped ("0120 Oral Exam"). A table border
+    # can print before the code ("[D1351", "]D0120", "I D7140", "1D2740",
+    # "'D2140").
+    lookalike = {
+        "0": "[0Oo]",
+        "1": r"[1IlLi|\]!]",
+        "5": "[5S]",
+        "8": "[8B]",
+    }
+    code = str(code or "").strip().upper()
+    digits = "".join(lookalike.get(char, re.escape(char)) for char in code[1:])
+    code_pattern = (
+        rf"^\s*(?:[\[\]|IJ1'‘’]\s*)?(?:[D0Ob][SO]?)?{digits}(?![0-9A-Za-z])"
+    )
     code_re = re.compile(code_pattern)
-    for line in _dd_toolkit_benefit_breakdown_text(text).splitlines():
+    lines = [
+        line for block in _dd_toolkit_benefit_breakdown_blocks(text)
+        for line in block.splitlines()
+    ]
+    for line in lines:
         match = code_re.match(line)
         if not match:
             continue
@@ -6855,9 +7016,10 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
     found = {"_plan_notes": []}
     # Screenshot pages can carry a few text words (the "DELTA DENTAL" logo).
+    # Table borders are whitened first so bordered code rows OCR cleanly.
     ocr_text, ocr_pages = _ocr_image_only_pages_words(
         pdf_bytes, page_word_lists, _DD_TOOLKIT_OCR_MAX_PAGES, config="--psm 6",
-        max_text_words=5,
+        max_text_words=5, preprocess=_ocr_without_table_lines,
     )
     # Text pages plus OCR'd screenshot pages, in page order, for layout readers.
     layout_pages = [
@@ -6865,6 +7027,17 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     ]
     if ocr_text:
         text = ocr_text + "\n" + text
+    # Shaded code rows OCR badly at 300 dpi; a 200 dpi pass of the Benefit
+    # Breakdown pages reads them. Appended last so code lookups fall back to
+    # it and every other reader keeps the first pass.
+    breakdown_pages = _dd_toolkit_breakdown_page_indexes(ocr_pages)
+    if breakdown_pages:
+        second_text, _second_pages = _ocr_image_only_pages_words(
+            pdf_bytes, page_word_lists, len(breakdown_pages), config="--psm 6",
+            max_text_words=5, resolution=200, only_pages=breakdown_pages,
+        )
+        if second_text:
+            text = text + "\n" + second_text
     network = _dd_toolkit_network(text)
     if network:
         found["provider_network_status"] = network
