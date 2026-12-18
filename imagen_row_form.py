@@ -3243,7 +3243,9 @@ def _metlife_ada_frequency_limit(page_word_lists, code):
                 if abs(float(word.get("x0", 0)) - freq_x) > 20:
                     continue
                 gap = float(word.get("top", 0)) - freq_top
-                if not (0 < gap <= 20):
+                # 12pt in narrow prints; 24pt when a Network Fee column
+                # makes the header three lines tall.
+                if not (0 < gap <= 30):
                     continue
                 limit = word
                 break
@@ -4189,6 +4191,37 @@ def _metlife_deductible_applies_to(page_word_lists):
             if text:
                 return text
     return ""
+
+
+_METLIFE_NO_DEDUCTIBLE_RE = re.compile(
+    r"\bthere\s+is\s+no\s+deductible\b", re.IGNORECASE
+)
+_METLIFE_ORTHO_NOT_COVERED_RE = re.compile(
+    r"\borthodontics\s+is\s+not\s+covered\b", re.IGNORECASE
+)
+METLIFE_NO_DEDUCTIBLE_VALUE = "$0.00"
+METLIFE_ORTHO_NOT_COVERED_VALUE = "Not Covered"
+
+
+def _metlife_fill_plan_without(text, found):
+    """Fill fields a plan has no value for, from the plan's own wording.
+
+    "There is no deductible for this plan type" sets the four deductible
+    amounts to $0.00. "Orthodontics is not covered under this plan" sets Ortho
+    Lifetime Max, Ortho LTM Remaining and ortho Age Limits to Not Covered.
+    Values already read from the PDF are kept.
+    """
+    if _METLIFE_NO_DEDUCTIBLE_RE.search(text or ""):
+        for key in (
+            "individual_deductible",
+            "individual_deductible_met",
+            "family_deductible",
+            "family_deductible_met",
+        ):
+            found.setdefault(key, METLIFE_NO_DEDUCTIBLE_VALUE)
+    if _METLIFE_ORTHO_NOT_COVERED_RE.search(text or ""):
+        for key in ("ortho_lifetime_max", "ortho_ltm_remaining", "ortho_age_limits"):
+            found.setdefault(key, METLIFE_ORTHO_NOT_COVERED_VALUE)
 
 
 def _metlife_benefit_period_year(page_word_lists):
@@ -7679,6 +7712,7 @@ def extract_metlife_fields_from_pdf_bytes(pdf_bytes):
     applies = _metlife_deductible_applies_to(page_word_lists)
     if applies:
         found["deductible_applies_to"] = applies
+    _metlife_fill_plan_without(text, found)
     return text, found
 
 

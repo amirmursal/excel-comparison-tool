@@ -7007,5 +7007,80 @@ class DenticonWrappedGroupNumberTest(unittest.TestCase):
         self.assertEqual(imagen_row_form._group_no_wrapped_from_words([words]), "")
 
 
+class MetLifePlanWithoutValuesTest(unittest.TestCase):
+    def test_no_deductible_and_ortho_not_covered_fill_fields(self):
+        text = (
+            "Individual Family\n"
+            "There is no deductible for There is no deductible for\n"
+            "Orthodontic Coverage Orthodontics is not covered under this plan\n"
+        )
+        found = {"annual_max_amount": "$1500.00"}
+        imagen_row_form._metlife_fill_plan_without(text, found)
+        for key in (
+            "individual_deductible",
+            "individual_deductible_met",
+            "family_deductible",
+            "family_deductible_met",
+        ):
+            self.assertEqual(found[key], "$0.00")
+        for key in ("ortho_lifetime_max", "ortho_ltm_remaining", "ortho_age_limits"):
+            self.assertEqual(found[key], "Not Covered")
+        self.assertEqual(found["annual_max_amount"], "$1500.00")
+
+    def test_values_read_from_pdf_are_kept(self):
+        found = {"individual_deductible": "$50.00", "ortho_lifetime_max": "$1000.00"}
+        imagen_row_form._metlife_fill_plan_without(
+            "There is no deductible\nOrthodontics is not covered", found
+        )
+        self.assertEqual(found["individual_deductible"], "$50.00")
+        self.assertEqual(found["ortho_lifetime_max"], "$1000.00")
+
+    def test_plan_with_deductible_and_ortho_is_left_alone(self):
+        found = {}
+        imagen_row_form._metlife_fill_plan_without(
+            "This annual deductible must be met each plan year.\n"
+            "* No deductible applies for Diagnostic & Preventive services\n"
+            "Orthodontics is covered under this plan",
+            found,
+        )
+        self.assertEqual(found, {})
+
+
+class MetLifeAdaThreeLineHeaderTest(unittest.TestCase):
+    def test_frequency_limit_with_limit_24pt_below_frequency(self):
+        # Sample layout: a Network Fee column makes the header three lines,
+        # so "Limit" sits 24pt under "Frequency".
+        words = [
+            {"text": t, "x0": x, "x1": x + w, "top": top}
+            for x, w, top, t in [
+                (192, 60, 1167, "Search"), (254, 90, 1167, "procedures"),
+                (354, 20, 1167, "by"), (379, 35, 1167, "ADA"), (420, 40, 1167, "codes"),
+                (203, 80, 1434, "Procedure"), (538, 75, 1434, "Frequency"),
+                (678, 30, 1434, "Age"), (982, 60, 1434, "Network"),
+                (1115, 60, 1434, "Benefit"),
+                (322, 90, 1446, "Description"), (877, 85, 1446, "Deductible"),
+                (203, 40, 1458, "Code"), (538, 35, 1458, "Limit"),
+                (678, 35, 1458, "Limit"), (982, 30, 1458, "Fee"), (1115, 40, 1458, "Level"),
+                (322, 140, 1763, "INTRAORAL-SERIES"), (538, 10, 1763, "1"),
+                (552, 35, 1763, "TIME"), (594, 15, 1763, "IN"), (615, 20, 1763, "60"),
+                (204, 50, 1775, "D0210"), (678, 35, 1775, "0-99"),
+                (1115, 35, 1775, "80%"),
+                (322, 100, 1787, "RADIOGRAPHS"), (538, 60, 1787, "MONTHS"),
+                (322, 90, 1843, "PANORAMIC"), (538, 10, 1843, "1"),
+                (552, 35, 1843, "TIME"), (594, 15, 1843, "IN"), (615, 20, 1843, "60"),
+                (204, 50, 1855, "D0330"), (678, 35, 1855, "0-99"),
+                (1115, 35, 1855, "80%"),
+                (322, 120, 1867, "RADIOGRAPHIC"), (538, 60, 1867, "MONTHS"),
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._metlife_ada_frequency_limit([words], "D0210"),
+            "1 TIME IN 60 MONTHS",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_fmx_pano_shared_freq([words]), "Yes"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
