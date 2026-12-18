@@ -9799,6 +9799,15 @@ PAGE_TEMPLATE = """
         const pdfFilledKeys = new Set();
         // Link values a PDF replaced, restored when the PDF source changes.
         const pdfReplacedValues = {};
+        // The file (and PDF source) whose values are already in the form.
+        // Preview / Process reuse them instead of reading the PDF again
+        // (OCR of a scanned PDF takes tens of seconds).
+        let lastReadPdfKey = null;
+        let lastReadPlanNotes = [];
+        function uploadedPdfKey(file) {
+            const source = document.getElementById('pdf_source').value;
+            return [source, file.name, file.size, file.lastModified].join('|');
+        }
 
         function lockFilledInput(input) {
             if (!input || input.type !== 'text') return;
@@ -10106,12 +10115,20 @@ PAGE_TEMPLATE = """
             note.hidden = !text;
         }
 
-        async function fillFromUploadedPdf() {
+        async function fillFromUploadedPdf(force) {
             const pdfInput = document.getElementById('pdf');
             if (!pdfInput.files.length) {
+                lastReadPdfKey = null;
+                lastReadPlanNotes = [];
                 renderPlanNoteFields([]);
                 setPayerPdfNote('');
                 return { ok: true, updated: [], planNotes: [] };
+            }
+            const pdfKey = uploadedPdfKey(pdfInput.files[0]);
+            if (!force && pdfKey === lastReadPdfKey) {
+                // Already filled from this file; keep the form as it is
+                // (including any edits made since).
+                return { ok: true, updated: [], planNotes: lastReadPlanNotes, cached: true };
             }
             const data = new FormData(form);
             rememberLinkPayer();
@@ -10149,6 +10166,8 @@ PAGE_TEMPLATE = """
                 renderPlanNoteFields(payload.plan_notes || []);
                 setPayerPdfNote(payload.pms_payer_notice || '');
                 updateProcessButton();
+                lastReadPdfKey = pdfKey;
+                lastReadPlanNotes = payload.plan_notes || [];
                 return { ok: true, updated: payload.updated || [], planNotes: payload.plan_notes || [] };
             } catch (err) {
                 showStatus('Could not read PDF.', 'error');
@@ -10180,7 +10199,8 @@ PAGE_TEMPLATE = """
             }
             setPreviewLoading(true, 'Filling details…');
             try {
-                const filled = await fillFromUploadedPdf();
+                // A file was just picked: always read it.
+                const filled = await fillFromUploadedPdf(true);
                 if (!filled.ok) return;
                 const notes = filled.planNotes || [];
                 if (notes.length) {
@@ -10225,6 +10245,8 @@ PAGE_TEMPLATE = """
                 }
             });
             pdfFilledKeys.clear();
+            lastReadPdfKey = null;
+            lastReadPlanNotes = [];
             Object.keys(pdfReplacedValues).forEach(function (key) {
                 const input = document.getElementById(key);
                 if (input) input.value = pdfReplacedValues[key];
