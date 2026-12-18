@@ -3367,7 +3367,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "only be returned if sent with a self-addressed stamped envelope.\n"
             "Member Details\n"
         )
-        self.assertEqual(quads(text), "No Info")
+        self.assertEqual(quads(text), "No info on web")
         self.assertEqual(
             quads(text.replace(
                 "fixed bridges.", "fixed bridges. Two quadrants of root planing are allowed per day."
@@ -3375,6 +3375,13 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "Two quadrants of root planing are allowed per day.",
         )
         self.assertEqual(quads("Benefit Breakdown\n"), "")
+        self.assertEqual(
+            quads(text.replace(
+                "Member Details\n",
+                "Scaling is limited to two quads per day.\nMember Details\n",
+            )),
+            "Scaling is limited to two quads per day.",
+        )
 
     def test_dd_toolkit_ortho_max_age(self):
         text = (
@@ -3416,6 +3423,71 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "No Payment was issued on service dates of 12/05/2026, 05/18/2026",
         )
         self.assertEqual(visit["full mouth x-rays"], "Yes")
+
+    def test_dd_toolkit_network(self):
+        network = imagen_row_form._dd_toolkit_network
+        self.assertEqual(
+            network("Network: Premier Dentist Birthdate: 01/23/1970 —— Relationship: Spouse"),
+            "Premier Dentist",
+        )
+        self.assertEqual(network("Network: PPO Dentist\nEligibility: Active"), "PPO Dentist")
+        self.assertEqual(network("Networks\nPRINT ALL"), "")
+
+    def test_output_pdf_dd_toolkit_note(self):
+        import pdfplumber
+
+        note = "This carrier does not provide information on call to TPA caller."
+        for variant in ("bv", "ev"):
+            toolkit = imagen_row_form.build_output_pdf_bytes(
+                {}, variant=variant, source="dd_toolkit"
+            )
+            with pdfplumber.open(io.BytesIO(toolkit)) as pdf:
+                text = " ".join(page.extract_text() or "" for page in pdf.pages)
+                if variant == "ev":
+                    self.assertEqual(len(pdf.pages), 1)
+            self.assertIn(note, " ".join(text.split()))
+            for source in ("", "denticon", "metlife", "dd_ins"):
+                other = imagen_row_form.build_output_pdf_bytes(
+                    {}, variant=variant, source=source
+                )
+                with pdfplumber.open(io.BytesIO(other)) as pdf:
+                    text = " ".join(page.extract_text() or "" for page in pdf.pages)
+                self.assertNotIn("TPA caller", text)
+
+    def test_dd_toolkit_d4910_combined(self):
+        combined = imagen_row_form._dd_toolkit_d4910_combined
+        self.assertEqual(
+            combined(["Prophylaxes (cleanings) and periodontal maintenance are payable "
+                      "twice per calendar year combined."]),
+            "Yes",
+        )
+        self.assertEqual(
+            combined(["Prophylaxes (cleanings) are payable twice per calendar year; "
+                      "additional cleanings for high-risk patients."]),
+            "No",
+        )
+        self.assertEqual(
+            combined(["Prophylaxes (cleanings) are payable twice per calendar year.",
+                      "Space maintainers are payable once per area."]),
+            "No info on web",
+        )
+
+    def test_dd_toolkit_perio_maint_limitation(self):
+        limitation = imagen_row_form._dd_toolkit_perio_maint_limitation
+        self.assertEqual(
+            limitation(["Prophylaxes (cleanings) and periodontal maintenance are payable "
+                        "twice per calendar year combined."]),
+            "twice per calendar year combined",
+        )
+        self.assertEqual(
+            limitation(["Prophylaxes (cleanings) are payable twice per calendar year; "
+                        "additional cleanings for high-risk patients."]),
+            "No Frequency",
+        )
+        self.assertEqual(
+            limitation(["Prophylaxes (cleanings) are payable twice per calendar year."]),
+            "No info on web",
+        )
 
     def test_dd_toolkit_notes_frequency(self):
         freq = imagen_row_form._dd_toolkit_notes_frequency

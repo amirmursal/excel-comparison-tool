@@ -7387,7 +7387,9 @@ def _imagen_row_pdf_response(as_attachment, variant="bv"):
             ),
             400,
         )
-    pdf_bytes = imagen_row_form.build_output_pdf_bytes(values, variant=variant)
+    pdf_bytes = imagen_row_form.build_output_pdf_bytes(
+        values, variant=variant, source=source
+    )
     download_name = imagen_row_form.output_pdf_download_name(values, variant)
     return send_file(
         io.BytesIO(pdf_bytes),

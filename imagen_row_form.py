@@ -2318,7 +2318,9 @@ def _ocr_image_only_pages_text(
 _OCR_RESOLUTION = 300
 
 
-def _ocr_image_only_pages_words(pdf_bytes, page_word_lists, max_pages, config=""):
+def _ocr_image_only_pages_words(
+    pdf_bytes, page_word_lists, max_pages, config="", max_text_words=0
+):
     """OCR of the first image-only pages as (text, {page_index: words}).
 
     Words use the pdfplumber shape (text, x0, x1, top, bottom) in PDF
@@ -2326,7 +2328,13 @@ def _ocr_image_only_pages_words(pdf_bytes, page_word_lists, max_pages, config=""
     from Tesseract's lines. Returns ("", {}) when Tesseract is missing or
     OCR fails.
     """
-    candidates = [i for i, words in enumerate(page_word_lists or []) if not words]
+    # max_text_words lets a screenshot page with a few text-layer words (a
+    # logo, a stamp) still count as image-only.
+    candidates = [
+        i
+        for i, words in enumerate(page_word_lists or [])
+        if len(words or []) <= max_text_words
+    ]
     if not candidates:
         return "", {}
     try:
@@ -6477,17 +6485,23 @@ def _dd_toolkit_paid_at_prep_or_seat(text):
 
 
 def _dd_toolkit_quads_per_day(text):
-    """Quadrant info from the "X-rays are required when ..." line below the
-    Orthodontic Services table; "No Info" when that line says nothing about
-    quads, "" when there is no Orthodontic Services table.
+    """Sentence about quads / quadrants in the text below the Orthodontic
+    Services table; "No info on web" when none mentions quads, "" when there
+    is no Orthodontic Services table.
     """
-    line = _dd_toolkit_ortho_line(text, r"^X-?\s*rays\s+are\s+required\s+when\b")
-    if line is None:
+    breakdown = _dd_toolkit_benefit_breakdown_text(text)
+    heading = re.search(r"^Orthodontic\s+Services\b", breakdown, re.IGNORECASE | re.MULTILINE)
+    if not heading:
         return ""
-    for sentence in re.split(r"(?<=\.)\s+", line):
+    lines = [
+        line.strip()
+        for line in breakdown[heading.end():].splitlines()
+        if line.strip() and not _DD_TOOLKIT_PAGE_LINE_RE.search(line)
+    ]
+    for sentence in re.split(r"(?<=\.)\s+", " ".join(lines)):
         if re.search(r"\bquad(?:rant)?s?\b", sentence, re.IGNORECASE):
             return sentence.strip()
-    return "No Info"
+    return "No info on web"
 
 
 def _dd_toolkit_ortho_max_age(text, name="IRS"):
@@ -6574,6 +6588,55 @@ def _dd_toolkit_office_visit(page_word_lists):
             result[label] = value
         return result
     return {}
+
+
+def _dd_toolkit_network(text):
+    """"Network:" value above Routine Procedures, e.g. "Network: Premier
+    Dentist Birthdate: 01/23/1970" gives "Premier Dentist".
+    """
+    match = re.search(
+        r"\bNetwork\s*:\s*(.+?)(?=\s+(?:Birth\s*date|Relationship|Eligibility)\b|[-—–]{2,}|$)",
+        text,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    return match.group(1).strip(" -—–,") if match else ""
+
+
+def _dd_toolkit_prophylaxis_note(notes):
+    """(kind, note) for the Preventive note starting "Prophylaxes": kind is
+    "periodontal" when it also says periodontal, "additional" when it says
+    additional, else "" (no such note, or neither word).
+    """
+    for note in notes or []:
+        if not re.match(r"^Prophylax[ie]s\b", note, re.IGNORECASE):
+            continue
+        if re.search(r"\bperiod[eo]ntal\b", note, re.IGNORECASE):
+            return "periodontal", note
+        if re.search(r"\badditional\b", note, re.IGNORECASE):
+            return "additional", note
+    return "", ""
+
+
+def _dd_toolkit_perio_maint_limitation(notes):
+    """Perio Maintenance (D4910) Limitations from the "Prophylaxes" note:
+    its frequency when it says periodontal, "No Frequency" when it says
+    additional, else "No info on web".
+    """
+    kind, note = _dd_toolkit_prophylaxis_note(notes)
+    if kind == "periodontal":
+        return _dd_toolkit_notes_frequency([note])
+    if kind == "additional":
+        return "No Frequency"
+    return "No info on web"
+
+
+def _dd_toolkit_d4910_combined(notes):
+    """From the Preventive note starting "Prophylaxes": "Yes" when it also
+    says periodontal (cleanings shared with perio maintenance), "No" when it
+    says additional, else "No info on web".
+    """
+    kind, _note = _dd_toolkit_prophylaxis_note(notes)
+    return {"periodontal": "Yes", "additional": "No"}.get(kind, "No info on web")
 
 
 def _dd_toolkit_code_percent(text, code):
@@ -6707,8 +6770,10 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     """
     text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
     found = {"_plan_notes": []}
+    # Screenshot pages can carry a few text words (the "DELTA DENTAL" logo).
     ocr_text, ocr_pages = _ocr_image_only_pages_words(
-        pdf_bytes, page_word_lists, _DD_TOOLKIT_OCR_MAX_PAGES, config="--psm 6"
+        pdf_bytes, page_word_lists, _DD_TOOLKIT_OCR_MAX_PAGES, config="--psm 6",
+        max_text_words=5,
     )
     # Text pages plus OCR'd screenshot pages, in page order, for layout readers.
     layout_pages = [
@@ -6716,6 +6781,9 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     ]
     if ocr_text:
         text = ocr_text + "\n" + text
+    network = _dd_toolkit_network(text)
+    if network:
+        found["provider_network_status"] = network
     # Member Alternate ID replaces the link Subscriber ID.
     member_id = _dd_toolkit_member_alternate_id(text)
     if member_id:
@@ -6860,6 +6928,11 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
         found["prophy_coverage"] = prophy
     preventive_notes = _dd_toolkit_section_notes(text, "Preventive")
     if preventive_notes:
+        found["frequency_d4910_d1110"] = _dd_toolkit_d4910_combined(preventive_notes)
+        found["perio_maint_limitations"] = _dd_toolkit_perio_maint_limitation(
+            preventive_notes
+        )
+    if preventive_notes:
         found["prophy_limitations"] = preventive_notes[0]
     # Fluoride: D1206 in the Preventive table; Limitations is the table's
     # third note (the fluoride one).
@@ -6935,11 +7008,26 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     fmd = _dd_toolkit_code_percent(text, "D4355")
     if fmd:
         found["fmd_d4355"] = fmd
+    # Limitations: frequency in the Preventive note starting "Prophylaxes
+    # (cleanings)", else "No info on web".
+    prophylaxis_notes = [
+        note for note in _dd_toolkit_section_notes(text, "Preventive")
+        if re.match(r"^Prophylax[ie]s\s*\(cleanings\)", note, re.IGNORECASE)
+    ]
+    if fmd or prophylaxis_notes:
+        fmd_frequency = _dd_toolkit_notes_frequency(prophylaxis_notes[:1])
+        found["fmd_d4355_limitations"] = (
+            "No info on web" if fmd_frequency == "No Frequency" else fmd_frequency
+        )
     # D2740: "%" from the Major Restorative table; Limitations is the
     # table's last note.
     crown = _dd_toolkit_code_percent(text, "D2740")
     if crown:
         found["crown_d2740"] = crown
+    # Crowns Downgrade: Yes when the D2740 "%" column has a percentage,
+    # No when the row says otherwise (e.g. "Not Covered").
+    if crown:
+        found["crowns_downgrade"] = "Yes" if crown.endswith("%") else "No"
     major_notes = _dd_toolkit_section_notes(text, "Major Restorative")
     if crown and major_notes:
         found["crown_d2740_limitations"] = major_notes[-1]
@@ -6986,6 +7074,12 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     palliative = _dd_toolkit_code_percent(text, "D9110")
     if palliative:
         found["palliative_d9110"] = palliative
+    # Limitations: frequency from the Diagnostic table's notes, or "No Frequency".
+    diagnostic_note_list = _dd_toolkit_section_notes(text, "Diagnostic")
+    if palliative or diagnostic_note_list:
+        found["palliative_d9110_limitations"] = _dd_toolkit_notes_frequency(
+            diagnostic_note_list
+        )
     # D9223: "%" from the Other Basic Services table; Limitations is the
     # frequency in the table's first note, or "No Frequency".
     sedation = _dd_toolkit_code_percent(text, "D9223")
@@ -8363,11 +8457,20 @@ def _manual_keys(values):
     return keys
 
 
-def build_output_pdf_bytes(values, variant="bv"):
+# Note printed below the output table, per PDF source.
+OUTPUT_PDF_SOURCE_NOTES = {
+    PDF_SOURCE_DD_TOOLKIT: (
+        "Note: This carrier does not provide information on call to TPA caller."
+    ),
+}
+
+
+def build_output_pdf_bytes(values, variant="bv", source=""):
     """Build bordered Imagen form PDF (label + value / Percentage + Limitations).
 
     variant "ev" stops after Ortho LTM Remaining and then adds Verified By
-    and Date Verified.
+    and Date Verified. source "dd_toolkit" adds the carrier note below the
+    table.
     """
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import letter
@@ -8966,6 +9069,12 @@ def build_output_pdf_bytes(values, variant="bv"):
     table.setStyle(TableStyle(style_commands))
 
     story = [table]
+    note = OUTPUT_PDF_SOURCE_NOTES.get(str(source or "").strip().lower())
+    if note:
+        from reportlab.platypus import Spacer
+
+        story.append(Spacer(1, 4))
+        story.append(Paragraph(note, bold_style))
     doc.build(story)
     buffer.seek(0)
     return buffer.getvalue()
