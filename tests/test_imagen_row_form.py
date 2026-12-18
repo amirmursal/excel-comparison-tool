@@ -3192,7 +3192,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(percent(text, "D1351"), "90%")
         self.assertEqual(percent(text, "D0120"), "70%")
         self.assertEqual(percent(text, "D7140"), "80%")
-        self.assertEqual(percent(text, "D9230"), "")
+        self.assertEqual(percent(text, "D9230"), "Not Covered")
         # Codes after Member Details (Coverages search) are not read.
         self.assertEqual(percent(text, "D2751"), "")
 
@@ -3287,6 +3287,150 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "once per tooth per three-year period",
         )
         self.assertEqual(clause("Sealants are covered."), "Sealants are covered.")
+
+    def test_dd_toolkit_section_notes_stop_at_next_table(self):
+        text = (
+            "Benefit Breakdown\n"
+            "Endodontics\n"
+            "I\n"
+            "D3310 Root Canal 80% NIA\n"
+            "mbb_20261215 _DOT Page 2\n"
+            "Patient Name: DIANE L MEYER Client/Sub-Client#: 5337-0009\n"
+            "Periodontics\n"
+            "D4341 Perio 80% NIA\n"
+            "• Root planing is payable once per quadrant in 24 months.\n"
+            "Member Details\n"
+        )
+        notes = imagen_row_form._dd_toolkit_section_notes
+        self.assertEqual(notes(text, "Endodontics"), [])
+        self.assertEqual(
+            notes(text, "Periodontics"),
+            ["Root planing is payable once per quadrant in 24 months."],
+        )
+
+    def test_dd_toolkit_coverage_code_value(self):
+        text = (
+            "Coverages A\n"
+            "D6010,D7953,D4346 FIND\n"
+            "Medical Surgical Procedures\n€\n80\n"
+            "D7953\nNot Covered\n"
+            "D4346\n80\n"
+        )
+        value = imagen_row_form._dd_toolkit_coverage_code_value
+        self.assertEqual(value(text, "D7953"), "Not Covered")
+        self.assertEqual(value(text, "D4346"), "80%")
+        self.assertEqual(value(text, "D6010"), "")
+        self.assertEqual(value("D7953\n80\n", "D7953"), "")
+
+    def test_dd_toolkit_code_percent_not_covered(self):
+        text = "Benefit Breakdown\nPeriodontics\nD4381 Perio Not Covered NIA\nMember Details\n"
+        self.assertEqual(imagen_row_form._dd_toolkit_code_percent(text, "D4381"), "Not Covered")
+
+    def test_dd_toolkit_arestin_limitation(self):
+        limitation = imagen_row_form._dd_toolkit_arestin_limitation
+        self.assertEqual(
+            limitation(["Root planing is payable once per quadrant in 24 months."]),
+            "No info on web",
+        )
+        self.assertEqual(
+            limitation(["Arestin (D4381) is payable once per tooth per 12 months."]),
+            "once per tooth per 12 months",
+        )
+
+    def test_dd_toolkit_paid_at_prep_or_seat(self):
+        text = (
+            "Benefit Breakdown\n"
+            "Prosthodontics\n"
+            "Delta Dental pays for something else.\n"
+            "Orthodontic Services\n"
+            "D8080 Ortho 50% NIA\n"
+            "Orthodontic age limit for this patient is covered for age 18 and under\n"
+            "Delta Dental pays for crowns, bridges, full and partial dentures based on\n"
+            "the seat/delivery date of the permanent appliance.\n"
+            "X-rays are required when submitting claims.\n"
+            "Member Details\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_toolkit_paid_at_prep_or_seat(text),
+            "Delta Dental pays for crowns, bridges, full and partial dentures based on "
+            "the seat/delivery date of the permanent appliance.",
+        )
+        self.assertEqual(imagen_row_form._dd_toolkit_paid_at_prep_or_seat("Benefit Breakdown\n"), "")
+
+    def test_dd_toolkit_quads_per_day(self):
+        quads = imagen_row_form._dd_toolkit_quads_per_day
+        text = (
+            "Benefit Breakdown\n"
+            "Orthodontic Services\n"
+            "D8080 Ortho 50% NIA\n"
+            "X-rays are required when submitting claims for fixed bridges. X-rays will\n"
+            "only be returned if sent with a self-addressed stamped envelope.\n"
+            "Member Details\n"
+        )
+        self.assertEqual(quads(text), "No Info")
+        self.assertEqual(
+            quads(text.replace(
+                "fixed bridges.", "fixed bridges. Two quadrants of root planing are allowed per day."
+            )),
+            "Two quadrants of root planing are allowed per day.",
+        )
+        self.assertEqual(quads("Benefit Breakdown\n"), "")
+
+    def test_dd_toolkit_ortho_max_age(self):
+        text = (
+            "Ortho Information A\n"
+            "PPO Dentist - Ortho Age Limit\n"
+            "Name Max Age Min Age Rule\n"
+            "Minor 18 0 Birth Day\n"
+            "IRS 19 0 Birth Day\n"
+            "Ortho Payment Schedule\n"
+        )
+        age = imagen_row_form._dd_toolkit_ortho_max_age
+        self.assertEqual(age(text), "19")
+        self.assertEqual(age(text, "Minor"), "18")
+        self.assertEqual(age("Name Max Age\nIRS 19 0\n"), "")
+
+    def test_dd_toolkit_office_visit(self):
+        def words(y, *items):
+            return [
+                {"text": text, "x0": x, "x1": x + 5 * len(text), "top": y, "bottom": y + 8}
+                for text, x in items
+            ]
+        page = (
+            words(10, ("Office", 20), ("Visit", 46), ("is", 135))
+            + words(30, ("Exam", 29), ("Yes", 164), ("Bitewings", 314), ("No", 451),
+                    ("Payment", 480), ("was", 514), ("issued", 530), ("on", 555))
+            + words(42, ("service", 480), ("date", 508), ("of05/18/2026", 525))
+            + words(54, ("Adult", 29), ("Cleaning", 52), ("No", 165), ("Payment", 194),
+                    ("was", 228), ("issued", 245))
+            + words(66, ("on", 195), ("service", 206), ("dates", 233), ("of", 254),
+                    ("Full", 314), ("Mouth", 331), ("X-rays", 358), ("Yes", 449))
+            + words(78, ("12/05/2026,05/18/2026", 195))
+            + words(90, ("Benefit", 20), ("Breakdown", 60))
+        )
+        visit = imagen_row_form._dd_toolkit_office_visit([page])
+        self.assertEqual(visit["exam"], "Yes")
+        self.assertEqual(visit["bitewings"], "No Payment was issued on service date of 05/18/2026")
+        self.assertEqual(
+            visit["adult cleaning"],
+            "No Payment was issued on service dates of 12/05/2026, 05/18/2026",
+        )
+        self.assertEqual(visit["full mouth x-rays"], "Yes")
+
+    def test_dd_toolkit_notes_frequency(self):
+        freq = imagen_row_form._dd_toolkit_notes_frequency
+        self.assertEqual(
+            freq(["Posterior composite resin restorations are covered services."]),
+            "No Frequency",
+        )
+        self.assertEqual(freq([]), "No Frequency")
+        self.assertEqual(
+            freq([
+                "Posterior composites are covered.",
+                "Fillings are payable once per surface in 24 months.",
+            ]),
+            "once per surface in 24 months",
+        )
 
     def test_dd_toolkit_missing_tooth_from_last_prosthodontics_note(self):
         text = (
@@ -4037,6 +4181,140 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "Benefit is limited to either one (D0210) intraoral complete series, "
             "or (D0330) panoramic radiographic image within a 3 year period.",
         )
+
+    def test_dd_ins_codes_value_merges_or_prefixes(self):
+        merge = imagen_row_form._dd_ins_codes_value
+        self.assertEqual(merge([("D1110", "100%"), ("D1120", "100%")]), "100%")
+        self.assertEqual(
+            merge([("D1110", "100%"), ("D1120", "80%")]), "D1110-100%, D1120-80%"
+        )
+        self.assertEqual(merge([("D1110", ""), ("D1120", "80%")]), "80%")
+        self.assertEqual(merge([("D1110", ""), ("D1120", "")]), "")
+        self.assertEqual(
+            merge([("D1110", "Twice a year"), ("D1120", "Once a year")], "; "),
+            "D1110-Twice a year; D1120-Once a year",
+        )
+
+    def test_dd_ins_prophy_reads_d1110_and_d1120_blocks(self):
+        def block(code, top, percent, limitation):
+            return [
+                (40, 71, top, code), (542, 572, top, percent),
+                (40, 79, top + 34, "Description"), (202, 237, top + 34, "Limitation"),
+                (332, 358, top + 34, "Service"), (360, 375, top + 34, "date"),
+                (396, 409, top + 34, "Age"), (412, 431, top + 34, "limits"),
+                (39, 90, top + 52, "Prophylaxis"), (202, 330, top + 52, limitation),
+                (332, 350, top + 52, "None"), (396, 410, top + 52, "None"),
+            ]
+
+        words = [
+            {"text": text, "x0": x0, "x1": x1, "top": top, "bottom": top + 6}
+            for x0, x1, top, text in block("01110", 100, "100%", "Twice per year")
+            + block("01120", 300, "80%", "Once per year")
+        ]
+        text = "01110 100%\nContract benefit level\n01120 80%\n"
+        percents = [
+            (code, imagen_row_form._dd_ins_procedure_percent(text, code))
+            for code in ("D1110", "D1120")
+        ]
+        self.assertEqual(
+            imagen_row_form._dd_ins_codes_value(percents), "D1110-100%, D1120-80%"
+        )
+        limits = [
+            (code, imagen_row_form._dd_ins_procedure_limitation([words], code))
+            for code in ("D1110", "D1120")
+        ]
+        self.assertEqual(
+            imagen_row_form._dd_ins_codes_value(limits, "; "),
+            "D1110-Twice per year; D1120-Once per year",
+        )
+
+    def test_dd_ins_fluoride_reads_d1206_and_d1208(self):
+        text = "01206 100%\nContract benefit level\n01208 100%\n"
+        percents = [
+            (code, imagen_row_form._dd_ins_procedure_percent(text, code))
+            for code in ("D1206", "D1208")
+        ]
+        self.assertEqual(imagen_row_form._dd_ins_codes_value(percents), "100%")
+        text = "01206 100%\n01208 80%\n"
+        percents = [
+            (code, imagen_row_form._dd_ins_procedure_percent(text, code))
+            for code in ("D1206", "D1208")
+        ]
+        self.assertEqual(
+            imagen_row_form._dd_ins_codes_value(percents), "D1206-100%, D1208-80%"
+        )
+
+    def test_dd_ins_perm_molars_reads_tooth_code_column(self):
+        words = [
+            {"text": text, "x0": x0, "x1": x1, "top": top, "bottom": top + 6}
+            for x0, x1, top, text in [
+                (40, 71, 571, "D1351"), (542, 572, 571, "100%"),
+                (40, 79, 605, "Description"), (160, 195, 605, "Limitation"),
+                (280, 300, 605, "Tooth"), (302, 320, 605, "code"),
+                (345, 371, 605, "Service"), (373, 388, 605, "date"),
+                (420, 433, 605, "Age"), (436, 455, 605, "limits"),
+                (39, 64, 623, "Sealant"), (160, 260, 623, "Benefit is limited"),
+                (280, 290, 623, "2,"), (292, 302, 623, "3,"), (304, 316, 623, "14,"),
+                (345, 363, 623, "None"), (420, 440, 623, "None"),
+                (280, 292, 632, "15,"), (294, 306, 632, "18,"),
+                (40, 71, 700, "D1352"), (542, 572, 700, "80%"),
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_tooth_code([words], "D1351"),
+            "2, 3, 14, 15, 18",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_limitation([words], "D1351"),
+            "Benefit is limited",
+        )
+
+    def test_dd_ins_tooth_code_from_popup_ocr(self):
+        # OCR words from sample page 16: the D1351 pop-up pasted over the page.
+        def popup(teeth):
+            words = []
+            for x0, top, text in [
+                (174, 89, "[D155]"),
+                (183, 130, "Limitation"), (384, 132, "Age"),
+                (480, 131, "Tooth"), (510, 131, "code"),
+                (48, 164, "Plan:"), (73, 163, "Delta"),
+                (183, 167, "Benefit"), (219, 167, "is"), (384, 167, "Child"),
+                (481, 167, teeth[0]), (498, 167, teeth[1]),
+                (513, 167, teeth[2]), (528, 167, teeth[3]),
+                (183, 180, "within"), (384, 181, "not"), (559, 182, "F42"),
+                (183, 194, "without"), (384, 196, "age"), (404, 194, "9"),
+                (172, 219, "Current"), (205, 219, "Dental"), (498, 219, "reserved."),
+                (40, 393, "D1351"), (716, 450, "100%"),
+            ]:
+                words.append(
+                    {"text": text, "x0": x0, "x1": x0 + 14, "top": top, "bottom": top + 8}
+                )
+            return words
+
+        first = popup(["03,", "14,", "19,", "30"])
+        second = popup(["02,", "15,", "18,", "31"])
+        self.assertEqual(
+            imagen_row_form._dd_ins_popup_column(first, "tooth", ("code",)),
+            "03, 14, 19, 30",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_popup_tooth_code([first, [], first]),
+            "03, 14, 19, 30",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_popup_tooth_code([first, second]),
+            "03, 14, 19, 30; 02, 15, 18, 31",
+        )
+        # A normal Benefits search table (no Tooth code header) is not a pop-up.
+        table = [
+            {"text": t, "x0": x, "x1": x + 30, "top": top, "bottom": top + 8}
+            for x, top, t in [
+                (43, 495, "Description"), (261, 495, "Limitation"),
+                (435, 495, "Service"), (520, 495, "Age"),
+                (261, 519, "Benefit"), (436, 519, "None"),
+            ]
+        ]
+        self.assertEqual(imagen_row_form._dd_ins_popup_tooth_code([table]), "")
 
     def test_dd_ins_sealant_block_skips_typed_note(self):
         # OCR words from sample page 9 (D1351 block). The note row starts

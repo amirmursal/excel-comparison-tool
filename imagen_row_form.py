@@ -5247,8 +5247,9 @@ def _dd_ins_procedure_limitation(page_word_lists, code, member_type=""):
     a calendar year".
     """
     return _dd_ins_fix_codes(
+        # Ends at the next header: Service date, or Tooth code when printed.
         _dd_ins_procedure_column(
-            page_word_lists, code, "limitation", "service", member_type
+            page_word_lists, code, "limitation", None, member_type
         )
     )
 
@@ -5343,6 +5344,21 @@ def _dd_ins_last_service_date(page_word_lists, code, member_type=""):
     return "", ""
 
 
+def _dd_ins_codes_value(code_values, separator=", "):
+    """One value from several procedure codes.
+
+    Codes with no value are left out. When every remaining code has the same
+    value it is shown once ("100%"). Different values are shown per code:
+    "D1110-100%, D1120-80%".
+    """
+    found = [(code, value) for code, value in code_values if value]
+    if not found:
+        return ""
+    if len({value for _code, value in found}) == 1:
+        return found[0][1]
+    return separator.join("%s-%s" % (code, value) for code, value in found)
+
+
 def _dd_ins_service_history(page_word_lists, codes, empty_label, member_type=""):
     """History field from the Service date column of one or more codes.
 
@@ -5394,7 +5410,9 @@ def _dd_ins_block_fits_member(block_text, member_type):
     return not (names_dependents and not names_adults)
 
 
-def _dd_ins_procedure_column(page_word_lists, code, header, next_header, member_type=""):
+def _dd_ins_procedure_column(
+    page_word_lists, code, header, next_header, member_type="", header_tail=()
+):
     """Text of one column in a procedure's Benefits search table.
 
     The table header row reads "Description | Limitation | Service date |
@@ -5409,15 +5427,35 @@ def _dd_ins_procedure_column(page_word_lists, code, header, next_header, member_
 
     When a code has blocks for different member groups ("For Subscriber and
     Spouse" / "For Dependents"), the block for member_type is used.
+
+    next_header None ends the column at the nearest known header word
+    (_DD_INS_COLUMN_HEADERS) to its right.
+    header_tail lists the other words of a multi-word header ("code" in
+    "Tooth code") so they are not taken as the next header.
     """
-    blocks = _dd_ins_procedure_column_blocks(page_word_lists, code, header, next_header)
+    blocks = _dd_ins_procedure_column_blocks(
+        page_word_lists, code, header, next_header, header_tail
+    )
     for block in blocks:
         if _dd_ins_block_fits_member(block, member_type):
             return block
     return blocks[0] if blocks else ""
 
 
-def _dd_ins_procedure_column_blocks(page_word_lists, code, header, next_header):
+# First words of the Benefits search table headers.
+_DD_INS_COLUMN_HEADERS = {
+    "description",
+    "limitation",
+    "tooth",
+    "service",
+    "age",
+    "pre-approval",
+}
+
+
+def _dd_ins_procedure_column_blocks(
+    page_word_lists, code, header, next_header, header_tail=()
+):
     """Column text of every block for a code, in page order."""
     found = []
     code_re = _dd_ins_code_token_re(code)
@@ -5441,9 +5479,23 @@ def _dd_ins_procedure_column_blocks(page_word_lists, code, header, next_header):
             if columns is None:
                 if is_header:
                     start = later[tokens.index(header)]
-                    end = next(
-                        (w for w in later if _word_token(w) == next_header), None
-                    )
+                    if next_header:
+                        end = next(
+                            (w for w in later if _word_token(w) == next_header), None
+                        )
+                    else:
+                        # Nearest known column header right of this one.
+                        skip = {header, *header_tail}
+                        end = next(
+                            (
+                                w
+                                for w in later
+                                if float(w.get("x0", 0)) > float(start.get("x1", 0))
+                                and _word_token(w) in _DD_INS_COLUMN_HEADERS
+                                and _word_token(w) not in skip
+                            ),
+                            None,
+                        )
                     columns = (
                         float(start.get("x0", 0)),
                         float(end.get("x0", 0)) if end else float("inf"),
@@ -5477,6 +5529,141 @@ def _dd_ins_procedure_column_blocks(page_word_lists, code, header, next_header):
         if column_text:
             found.append(column_text)
     return found
+
+
+def _dd_ins_procedure_tooth_code(page_word_lists, code, member_type=""):
+    """Tooth Code column text for a procedure in Benefits search."""
+    return _dd_ins_procedure_column(
+        page_word_lists, code, "tooth", None, member_type, header_tail=("code",)
+    )
+
+
+_DD_INS_POPUP_MAX_PAGES = 6
+
+
+def _ocr_page_words(page, config=""):
+    """OCR words of one rendered pdfplumber page, in PDF points."""
+    import pytesseract
+
+    scale = 72.0 / _OCR_RESOLUTION
+    image = page.to_image(resolution=_OCR_RESOLUTION).original
+    data = pytesseract.image_to_data(
+        image, config=config, output_type=pytesseract.Output.DICT
+    )
+    words = []
+    for n, raw in enumerate(data.get("text") or []):
+        token = str(raw or "").strip()
+        if not token:
+            continue
+        left = float(data["left"][n]) * scale
+        top = float(data["top"][n]) * scale
+        words.append(
+            {
+                "text": token,
+                "x0": left,
+                "x1": left + float(data["width"][n]) * scale,
+                "top": top,
+                "bottom": top + float(data["height"][n]) * scale,
+            }
+        )
+    return words
+
+
+def _dd_ins_popup_column(words, header, header_tail=(), width=200):
+    """Column text under a header in a procedure pop-up ("Limitation | Age |
+    Tooth code").
+
+    The pop-up is a screenshot pasted over the page, so words come from OCR.
+    Rows below the header are read until the CDT copyright line or a gap of
+    more than 40pt. F-markers are skipped.
+    """
+    rows = [
+        sorted(row, key=lambda w: float(w.get("x0", 0)))
+        for row in _cluster_word_rows(words)
+    ]
+    for index, row in enumerate(rows):
+        tokens = [_word_token(word) for word in row]
+        if header not in tokens or "limitation" not in tokens:
+            continue
+        start_pos = tokens.index(header)
+        if any(
+            start_pos + 1 + offset >= len(tokens)
+            or tokens[start_pos + 1 + offset] != tail
+            for offset, tail in enumerate(header_tail)
+        ):
+            continue
+        left = float(row[start_pos].get("x0", 0)) - 4
+        right = left + width
+        prev_top = min(float(word.get("top", 0)) for word in row)
+        parts = []
+        for later in rows[index + 1:]:
+            top = min(float(word.get("top", 0)) for word in later)
+            if top - prev_top > 40:
+                break
+            if any(_word_token(word) == "current" for word in later):
+                break
+            prev_top = top
+            parts.extend(
+                str(word.get("text") or "")
+                for word in later
+                if left <= float(word.get("x0", 0)) < right
+                and not re.fullmatch(r"F\d{1,3}\.?", str(word.get("text") or ""))
+            )
+        text = _clean_extracted(" ".join(parts))
+        if text:
+            return text
+    return ""
+
+
+def _dd_ins_popup_pages(pdf_bytes, page_word_lists, code):
+    """OCR words of pages holding a pop-up screenshot for one code.
+
+    A page qualifies when its text layer shows only this procedure code and
+    it carries an image. The pop-up title is not trusted (OCR reads D1351 as
+    "[D155]"), so the code comes from the page text.
+    """
+    code_re = _dd_ins_code_token_re(code)
+    candidates = []
+    for index, words in enumerate(page_word_lists or []):
+        codes = [
+            str(word.get("text") or "")
+            for word in words or []
+            if _DD_INS_ANY_CODE_RE.match(str(word.get("text") or ""))
+        ]
+        if codes and all(code_re.match(text) for text in codes):
+            candidates.append(index)
+    if not candidates:
+        return []
+    try:
+        import pdfplumber
+        import pytesseract  # noqa: F401
+    except ImportError:
+        return []
+    pages = []
+    try:
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            chosen = [
+                i for i in candidates if i < len(pdf.pages) and pdf.pages[i].images
+            ][:_DD_INS_POPUP_MAX_PAGES]
+            for index in chosen:
+                pages.append(_ocr_page_words(pdf.pages[index], config="--psm 6"))
+    except Exception:
+        return pages
+    return pages
+
+
+def _dd_ins_popup_tooth_code(popup_pages):
+    """Tooth code values from procedure pop-ups.
+
+    Pop-ups with the same value give it once. Different values (one pop-up
+    per member age group) are joined with "; " in page order.
+    """
+    values = []
+    for words in popup_pages or []:
+        value = _dd_ins_popup_column(words, "tooth", header_tail=("code",))
+        if value and value not in values:
+            values.append(value)
+    return "; ".join(values)
 
 
 def _dd_ins_fmx_pano_shared(limitation):
@@ -6005,6 +6192,13 @@ def _dd_toolkit_benefit_breakdown_text(text):
     return section[:end.start()] if end else section
 
 
+_DD_TOOLKIT_PAGE_LINE_RE = re.compile(
+    r"\bPage\s+\d+\s*$|^Patient\s+Name:", re.IGNORECASE
+)
+# Benefit Breakdown code row: "D3310 Root Canal 80% NIA", "D4381 Perio Not Covered NIA".
+_DD_TOOLKIT_CODE_ROW_RE = re.compile(r"\d\s*%|\bnot\s+covered\b", re.IGNORECASE)
+
+
 def _dd_toolkit_section_notes(text, section):
     """Bullet notes ("• ...") under a Benefit Breakdown table heading.
 
@@ -6020,11 +6214,20 @@ def _dd_toolkit_section_notes(text, section):
             continue
         notes = []
         for value in lines[index + 1:]:
+            if (
+                len(re.sub(r"[^A-Za-z0-9]", "", value)) < 3
+                or _DD_TOOLKIT_PAGE_LINE_RE.search(value)
+            ):
+                # Table border noise ("I"), page footer, or the repeated
+                # patient header between pages.
+                continue
             if value.startswith("•"):
                 notes.append(value.lstrip("• ").strip())
             elif notes and value[:1].islower():
                 notes[-1] = f"{notes[-1]} {value}"
-            elif notes:
+            elif notes or not _DD_TOOLKIT_CODE_ROW_RE.search(value):
+                # After the notes, or the next table heading when this
+                # table has no notes.
                 break
         return notes
     return []
@@ -6157,10 +6360,194 @@ def _dd_toolkit_frequency_clause(note):
     return note
 
 
+def _dd_toolkit_notes_frequency(notes):
+    """Frequency clause from the first note that has one, or "No Frequency".
+
+    "Posterior composite resin restorations are covered services." has no
+    frequency, so a table with only that note gives "No Frequency".
+    """
+    for note in notes or []:
+        clause = _dd_toolkit_frequency_clause(note)
+        if clause and clause != str(note or "").strip():
+            return clause
+    return "No Frequency"
+
+
+def _dd_toolkit_coverage_code_value(text, code):
+    """Value after a code in the Coverages procedure code search results.
+
+        Medical Surgical Procedures
+        80
+        D7953
+        Not Covered
+
+    gives "Not Covered"; a number gives "N%".
+    """
+    start = re.search(r"^Coverages\b", text, re.IGNORECASE | re.MULTILINE)
+    if not start:
+        return ""
+    code_line = re.compile(
+        rf"^[\[\]|IJ\s]*{_dd_ins_code_token_re(code).pattern}[\s|I]*$", re.IGNORECASE
+    )
+    lines = [line.strip() for line in text[start.end():].splitlines()]
+    for index, line in enumerate(lines):
+        if not code_line.match(line):
+            continue
+        for value in lines[index + 1:index + 4]:
+            if re.match(r"^not\s+covered\b", value, re.IGNORECASE):
+                return "Not Covered"
+            number = re.match(r"^(\d{1,3})\s*%?$", value)
+            if number and int(number.group(1)) <= 100:
+                return f"{number.group(1)}%"
+        return ""
+    return ""
+
+
+def _dd_toolkit_arestin_limitation(notes):
+    """Frequency from a Periodontics note about D4381 (Arestin / localized
+    antimicrobial delivery); "No info on web" when no note covers it.
+    """
+    for note in notes or []:
+        if re.search(r"\bD4381\b|\barestin\b|\bantimicrobial\b", note, re.IGNORECASE):
+            return _dd_toolkit_frequency_clause(note)
+    return "No info on web"
+
+
+def _dd_toolkit_ortho_line(text, prefix):
+    """Line starting with prefix below the Orthodontic Services table (these
+    lines are not bullets), joined with its wrapped lower-case continuation
+    lines. None when there is no Orthodontic Services heading; "" when no
+    line starts with prefix.
+    """
+    breakdown = _dd_toolkit_benefit_breakdown_text(text)
+    heading = re.search(r"^Orthodontic\s+Services\b", breakdown, re.IGNORECASE | re.MULTILINE)
+    if not heading:
+        return None
+    lines = [line.strip() for line in breakdown[heading.end():].splitlines()]
+    for index, line in enumerate(lines):
+        if not re.match(prefix, line, re.IGNORECASE):
+            continue
+        value = line
+        for following in lines[index + 1:]:
+            if not following[:1].islower() or _DD_TOOLKIT_PAGE_LINE_RE.search(following):
+                break
+            value = f"{value} {following}"
+        return value
+    return ""
+
+
+def _dd_toolkit_paid_at_prep_or_seat(text):
+    """"Delta Dental pays for crowns, ... based on the seat/delivery date of
+    the permanent appliance." below the Orthodontic Services table.
+    """
+    return _dd_toolkit_ortho_line(text, r"^Delta\s+Dental\s+pays\b") or ""
+
+
+def _dd_toolkit_quads_per_day(text):
+    """Quadrant info from the "X-rays are required when ..." line below the
+    Orthodontic Services table; "No Info" when that line says nothing about
+    quads, "" when there is no Orthodontic Services table.
+    """
+    line = _dd_toolkit_ortho_line(text, r"^X-?\s*rays\s+are\s+required\s+when\b")
+    if line is None:
+        return ""
+    for sentence in re.split(r"(?<=\.)\s+", line):
+        if re.search(r"\bquad(?:rant)?s?\b", sentence, re.IGNORECASE):
+            return sentence.strip()
+    return "No Info"
+
+
+def _dd_toolkit_ortho_max_age(text, name="IRS"):
+    """"Max Age" for a row of the Ortho Information age limit table:
+
+        Name Max Age Min Age Rule
+        IRS 19 0 Birth Day
+
+    gives "19" for IRS.
+    """
+    section = re.search(r"^Ortho\s+Information\b", text, re.IGNORECASE | re.MULTILINE)
+    if not section:
+        return ""
+    header = re.compile(r"^Name\s+Max\s+Age\b", re.IGNORECASE | re.MULTILINE)
+    header_match = header.search(text, section.end())
+    if not header_match:
+        return ""
+    for line in text[header_match.end():].splitlines()[1:12]:
+        row = re.match(rf"^\s*{re.escape(name)}\s+(\d{{1,3}})\b", line, re.IGNORECASE)
+        if row:
+            return row.group(1)
+    return ""
+
+
+def _dd_toolkit_office_visit(page_word_lists):
+    """Label -> "Yes/No message" from the two-column Office Visit table:
+
+        Exam             Yes                        Bitewings  No  Payment was issued on
+        Adult Cleaning   No  Payment was issued                     service date of05/18/2026
+                             on service dates of
+                             12/05/2026,05/18/2026
+
+    gives {"exam": "Yes", "bitewings": "No Payment was issued on service date
+    of 05/18/2026", "adult cleaning": "No Payment was issued on service dates
+    of 12/05/2026, 05/18/2026", ...}. Columns split halfway between the two
+    Yes/No columns; a label row is one with a Yes/No word after the label.
+    """
+    for words in page_word_lists or []:
+        rows = [sorted(row, key=lambda w: w["x0"]) for row in _cluster_word_rows(words)]
+        start = None
+        for index, row in enumerate(rows):
+            tokens = [_word_token(w) for w in row]
+            if "office" in tokens and "visit" in tokens:
+                start = index + 1
+                break
+        if start is None:
+            continue
+        body = []
+        for row in rows[start:]:
+            tokens = [_word_token(w) for w in row]
+            if "benefit" in tokens and "breakdown" in tokens:
+                break
+            body.append(row)
+        answer_x = sorted(
+            w["x0"] for row in body for w in row if _word_token(w) in ("yes", "no")
+        )
+        if not answer_x:
+            continue
+        # Split between the left and right Yes/No columns.
+        left, right = answer_x[0], answer_x[-1]
+        split = (left + right) / 2 if right - left > 100 else 10 ** 6
+        entries = {}
+        for side in (0, 1):
+            current = None
+            for row in body:
+                part = [w for w in row if (w["x0"] >= split) == bool(side)]
+                if not part:
+                    continue
+                answer = next(
+                    (i for i, w in enumerate(part)
+                     if i > 0 and _word_token(w) in ("yes", "no")),
+                    None,
+                )
+                if answer is not None:
+                    current = " ".join(w["text"] for w in part[:answer]).lower()
+                    entries[current] = [w["text"] for w in part[answer:]]
+                elif current:
+                    entries[current].extend(w["text"] for w in part)
+        result = {}
+        for label, values in entries.items():
+            value = " ".join(values)
+            value = re.sub(r"\bof(?=\d)", "of ", value)
+            value = re.sub(r",(?=\d)", ", ", value)
+            result[label] = value
+        return result
+    return {}
+
+
 def _dd_toolkit_code_percent(text, code):
     """"%" column for a code row in Benefit Breakdown.
 
-    "DlllO Cleaning 100% NIA" gives "100%" for D1110. The text layer garbles
+    "DlllO Cleaning 100% NIA" gives "100%" for D1110; "D4381 Perio Not
+    Covered NIA" gives "Not Covered". The text layer garbles
     codes (1 -> l/I, 0 -> O) and sometimes prints table borders before them
     ("[D1351 I Sealant", "]D0120 I Oral Exam", "I D7140 I Extraction").
     """
@@ -6175,6 +6562,9 @@ def _dd_toolkit_code_percent(text, code):
         percent = re.search(r"\b(\d{1,3})\s*%", line[match.end():])
         if percent and int(percent.group(1)) <= 100:
             return f"{int(percent.group(1))}%"
+        if re.search(r"\bnot\s+covered\b", line[match.end():], re.IGNORECASE):
+            # "D4381 Perio Not Covered NIA"
+            return "Not Covered"
     return ""
 
 
@@ -6322,6 +6712,14 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     max_remaining = _dd_toolkit_remaining(max_used, annual_max)
     if max_remaining:
         found["annual_max_remaining"] = max_remaining
+    # Ortho Lifetime Max: the "Orthodontic" row, value after "/"; Ortho LTM
+    # Remaining is max minus used.
+    ortho_used, ortho_max = _dd_toolkit_used_max(text, "Maximum", row_label="Orthodontic")
+    if ortho_max:
+        found["ortho_lifetime_max"] = ortho_max
+    ortho_remaining = _dd_toolkit_remaining(ortho_used, ortho_max)
+    if ortho_remaining:
+        found["ortho_ltm_remaining"] = ortho_remaining
     # Deductible table, General row, Individual (met/ded): Individual
     # Deductible is the value after "/"; Remaining is deductible minus met.
     deductible_met, deductible = _dd_toolkit_used_max(text, "Deductible")
@@ -6342,6 +6740,14 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     deductible_applies = _dd_toolkit_deductible_applies_to(layout_pages)
     if deductible_applies:
         found["deductible_applies_to"] = deductible_applies
+    # Ortho Deductible: "No Ded" when the Deductible "applies to" text names
+    # orthodontic services (it lists what the deductible does not apply to),
+    # else "No Info".
+    found["ortho_deductible"] = (
+        "No Ded"
+        if re.search(r"\bortho", deductible_applies or "", re.IGNORECASE)
+        else "No Info"
+    )
     # Maximum table's "applies to" text, kept as printed.
     max_applies = _dd_toolkit_deductible_applies_to(layout_pages, "maximum")
     if max_applies:
@@ -6445,6 +6851,162 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     perm_molars = _dd_toolkit_perm_molars(sealant_notes)
     if perm_molars:
         found["perm_molars_only"] = perm_molars
+    # D2391: "%" from the Minor Restorative table; Limitations is the
+    # frequency from the table's notes, or "No Frequency".
+    composite = _dd_toolkit_code_percent(text, "D2391")
+    if composite:
+        found["posterior_composite_d2391"] = composite
+    minor_notes = _dd_toolkit_section_notes(text, "Minor Restorative")
+    if composite or minor_notes:
+        found["posterior_composite_d2391_limitations"] = (
+            _dd_toolkit_notes_frequency(minor_notes)
+        )
+    # Endo D3310: "%" from the Endodontics table; Limitations is the
+    # frequency from the table's notes, or "No Frequency".
+    endo_d3310 = _dd_toolkit_code_percent(text, "D3310")
+    if endo_d3310:
+        found["endo_d3310"] = endo_d3310
+    endo_notes = _dd_toolkit_section_notes(text, "Endodontics")
+    if endo_d3310 or endo_notes:
+        found["endo_d3310_limitations"] = _dd_toolkit_notes_frequency(endo_notes)
+    # Extractions: "%" from the code row; Limitations is the frequency from
+    # the table's notes, or "No Frequency".
+    for code, table, key in (
+        ("D7140", "Simple Extractions", "simple_extraction_d7140"),
+        ("D7210", "Other Oral Surgery", "surgical_extraction_d7210"),
+    ):
+        percent = _dd_toolkit_code_percent(text, code)
+        if percent:
+            found[key] = percent
+        table_notes = _dd_toolkit_section_notes(text, table)
+        if percent or table_notes:
+            found[f"{key}_limitations"] = _dd_toolkit_notes_frequency(table_notes)
+    perio_maint = _dd_toolkit_code_percent(text, "D4910")
+    if perio_maint:
+        found["perio_maint"] = perio_maint
+    # SRP: D4341 in the Periodontics table; Limitations is the table's last note.
+    srp = _dd_toolkit_code_percent(text, "D4341")
+    if srp:
+        found["srp_d4341"] = srp
+    perio_notes = _dd_toolkit_section_notes(text, "Periodontics")
+    if perio_notes:
+        found["srp_d4341_limitations"] = perio_notes[-1]
+    # D4381: "%" from the Periodontics table. When covered, Limitations is
+    # the frequency from a note about D4381 / Arestin, else "No info on web";
+    # empty when not covered.
+    arestin = _dd_toolkit_code_percent(text, "D4381")
+    if arestin:
+        found["arestin_d4381"] = arestin
+    if arestin and arestin != "Not Covered":
+        found["arestin_d4381_limitations"] = _dd_toolkit_arestin_limitation(perio_notes)
+    fmd = _dd_toolkit_code_percent(text, "D4355")
+    if fmd:
+        found["fmd_d4355"] = fmd
+    # D2740: "%" from the Major Restorative table; Limitations is the
+    # table's last note.
+    crown = _dd_toolkit_code_percent(text, "D2740")
+    if crown:
+        found["crown_d2740"] = crown
+    major_notes = _dd_toolkit_section_notes(text, "Major Restorative")
+    if crown and major_notes:
+        found["crown_d2740_limitations"] = major_notes[-1]
+    # D2950: same table and rule as D2740.
+    buildup = _dd_toolkit_code_percent(text, "D2950")
+    if buildup:
+        found["buildup_d2950"] = buildup
+    if buildup and major_notes:
+        found["buildup_d2950_limitations"] = major_notes[-1]
+    prep_or_seat = _dd_toolkit_paid_at_prep_or_seat(text)
+    if prep_or_seat:
+        found["paid_at_prep_or_seat"] = prep_or_seat
+    quads = _dd_toolkit_quads_per_day(text)
+    if quads:
+        found["quads_allowed_one_day"] = quads
+    # D5110: "%" from the Prosthodontics table; Limitations is the table's
+    # second note (counted like Fluoride's third note).
+    denture = _dd_toolkit_code_percent(text, "D5110")
+    if denture:
+        found["denture_d5110"] = denture
+    prostho_notes = _dd_toolkit_section_notes(text, "Prosthodontics")
+    if denture and len(prostho_notes) >= 2:
+        found["denture_d5110_limitations"] = prostho_notes[1]
+    # D6010: "%" from the Implants table; Limitations is the table's first note.
+    implant = _dd_toolkit_code_percent(text, "D6010")
+    if implant:
+        found["implant_d6010"] = implant
+    implant_notes = _dd_toolkit_section_notes(text, "Implants")
+    if implant_notes:
+        found["implant_d6010_limitations"] = implant_notes[0]
+    # D6057: "%" from the Coverages search results; Limitations is the
+    # Implants table's first note.
+    abutment = _dd_toolkit_coverage_code_value(text, "D6057")
+    if abutment:
+        found["abutment_d6057"] = abutment
+    if implant_notes:
+        found["abutment_d6057_limitations"] = implant_notes[0]
+    # D6058: same as D6057.
+    implant_crown = _dd_toolkit_coverage_code_value(text, "D6058")
+    if implant_crown:
+        found["implant_crown_d6058"] = implant_crown
+    if implant_notes:
+        found["implant_crown_d6058_limitations"] = implant_notes[0]
+    palliative = _dd_toolkit_code_percent(text, "D9110")
+    if palliative:
+        found["palliative_d9110"] = palliative
+    # D9223: "%" from the Other Basic Services table; Limitations is the
+    # frequency in the table's first note, or "No Frequency".
+    sedation = _dd_toolkit_code_percent(text, "D9223")
+    if sedation:
+        found["sedation_d9223"] = sedation
+    other_basic_notes = _dd_toolkit_section_notes(text, "Other Basic Services")
+    if sedation or other_basic_notes:
+        found["sedation_d9223_limitations"] = _dd_toolkit_notes_frequency(
+            other_basic_notes[:1]
+        )
+    # D9230: "%" from the Other Basic Services table. When covered,
+    # Limitations is the frequency in the table's first note; otherwise (or
+    # when not covered) "No Frequency".
+    nitrous = _dd_toolkit_code_percent(text, "D9230")
+    if nitrous:
+        found["nitrous_d9230"] = nitrous
+    if nitrous == "Not Covered":
+        found["nitrous_d9230_limitations"] = "No Frequency"
+    elif nitrous or other_basic_notes:
+        found["nitrous_d9230_limitations"] = _dd_toolkit_notes_frequency(
+            other_basic_notes[:1]
+        )
+    # D9944: "%" from the Periodontics table; Limitations is the table's first note.
+    nightguard = _dd_toolkit_code_percent(text, "D9944")
+    if nightguard:
+        found["nightguard_d9944"] = nightguard
+    if perio_notes:
+        found["nightguard_d9944_limitations"] = perio_notes[0]
+    # Orthodontics: D8080 in the Orthodontic Services table.
+    ortho = _dd_toolkit_code_percent(text, "D8080")
+    if ortho:
+        found["orthodontics_coverage"] = ortho
+    ortho_age = _dd_toolkit_ortho_max_age(text)
+    if ortho_age:
+        found["ortho_age_limits"] = ortho_age
+    # History: Office Visit answer (and its service dates) per label.
+    office_visit = _dd_toolkit_office_visit(layout_pages)
+    for key, label in (
+        ("exam", "exam"),
+        ("prophy", "adult cleaning"),
+        ("bitewings", "bitewings"),
+        ("fluoride", "fluoride"),
+        ("pano_fmx", "full mouth x-rays"),
+    ):
+        if office_visit.get(label):
+            found[key] = office_visit[label]
+    # D7953: value after the code in the Coverages search results. The
+    # carrier gives no frequency to TPA callers, so Limitations stays empty.
+    bone_graft = _dd_toolkit_coverage_code_value(text, "D7953")
+    if bone_graft:
+        found["bone_graft_d7953"] = bone_graft
+    # Downgrades on Posterior Composites: the Minor Restorative notes as printed.
+    if minor_notes:
+        found["downgrades_posterior_composites"] = " ".join(minor_notes)
     payor_id = _dd_toolkit_payor_id(text)
     if payor_id:
         found["payer_id"] = payor_id
@@ -6595,17 +7157,35 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     bitewings_limit = _dd_ins_procedure_limitation(layout_pages, "D0274", member_type)
     if bitewings_limit:
         found["bitewings_d0274_limitations"] = bitewings_limit
-    # The text layer prints D1110 as "01110".
-    prophy = _dd_ins_procedure_percent(text, "D1110")
+    # The text layer prints D1110 as "01110" and D1120 as "01120".
+    prophy_codes = ("D1110", "D1120")
+    prophy = _dd_ins_codes_value(
+        [(code, _dd_ins_procedure_percent(text, code)) for code in prophy_codes]
+    )
     if prophy:
         found["prophy_coverage"] = prophy
-    prophy_limit = _dd_ins_procedure_limitation(layout_pages, "D1110", member_type)
+    prophy_limit = _dd_ins_codes_value(
+        [
+            (code, _dd_ins_procedure_limitation(layout_pages, code, member_type))
+            for code in prophy_codes
+        ],
+        separator="; ",
+    )
     if prophy_limit:
         found["prophy_limitations"] = prophy_limit
-    fluoride = _dd_ins_procedure_percent(text, "D1206")
+    fluoride_codes = ("D1206", "D1208")
+    fluoride = _dd_ins_codes_value(
+        [(code, _dd_ins_procedure_percent(text, code)) for code in fluoride_codes]
+    )
     if fluoride:
         found["fluoride_d1206"] = fluoride
-    fluoride_limit = _dd_ins_procedure_limitation(layout_pages, "D1206", member_type)
+    fluoride_limit = _dd_ins_codes_value(
+        [
+            (code, _dd_ins_procedure_limitation(layout_pages, code, member_type))
+            for code in fluoride_codes
+        ],
+        separator="; ",
+    )
     if fluoride_limit:
         found["fluoride_d1206_limitations"] = fluoride_limit
     fluoride_age = _dd_ins_procedure_age_limit(layout_pages, "D1206", member_type)
@@ -6617,8 +7197,14 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     sealants_limit = _dd_ins_procedure_limitation(layout_pages, "D1351", member_type)
     if sealants_limit:
         found["sealants_limitations"] = sealants_limit
-        # Perm Molars only? shows the same D1351 Limitation text.
-        found["perm_molars_only"] = sealants_limit
+    # Tooth code is only in the D1351 pop-up, a screenshot over the page.
+    perm_molars = _dd_ins_procedure_tooth_code(
+        layout_pages, "D1351", member_type
+    ) or _dd_ins_popup_tooth_code(
+        layout_pages + _dd_ins_popup_pages(pdf_bytes, page_word_lists, "D1351")
+    )
+    if perm_molars:
+        found["perm_molars_only"] = perm_molars
     sealants_age = _dd_ins_procedure_age_limit(layout_pages, "D1351", member_type)
     if sealants_age:
         found["age_limit_sealants"] = sealants_age
