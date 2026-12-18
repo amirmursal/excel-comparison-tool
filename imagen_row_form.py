@@ -1,6 +1,7 @@
 """Imagen allocation row form: URL params, PDF fill-in, and output PDF."""
 
 import io
+import logging
 import os
 import re
 import tempfile
@@ -9,6 +10,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from urllib.parse import unquote_plus
+
+logger = logging.getLogger(__name__)
 
 
 FORM_FIELDS = (
@@ -2386,7 +2389,8 @@ def _ocr_image_only_pages_words(
     try:
         import pdfplumber
         import pytesseract
-    except ImportError:
+    except ImportError as error:
+        logger.warning("OCR skipped: %s is not installed", error)
         return "", {}
     scale = 72.0 / resolution
     texts = []
@@ -2433,6 +2437,8 @@ def _ocr_image_only_pages_words(
                 pages[page_index] = words
                 texts.append("\n".join(" ".join(tokens) for tokens in lines.values()))
     except Exception:
+        # Most often the tesseract program is missing on the server.
+        logger.exception("OCR failed after %d page(s)", len(pages))
         return "\n".join(texts), pages
     return "\n".join(texts), pages
 
