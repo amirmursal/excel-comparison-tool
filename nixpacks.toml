@@ -1,0 +1,5 @@
+# Tesseract OCR reads the MetLife "Mail Claims to" address and phone when a
+# printout has them only as a screenshot (image-only page). "..." keeps the
+# default packages.
+[phases.setup]
+aptPkgs = ["...", "tesseract-ocr"]
