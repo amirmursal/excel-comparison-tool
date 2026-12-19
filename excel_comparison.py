@@ -364,6 +364,7 @@ AIRPAY_NOT_TO_WORK_LOCATIONS = {
     "fiedler dentistry",
     "harmony dental",
     "hart family dentistry",
+    "hastings dental",
     "koopah & koopah",
     "kurt r k kwiatkowski, dds",
     "kurt r. kwiatkowski, dds",
