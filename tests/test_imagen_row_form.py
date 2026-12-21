@@ -4422,6 +4422,70 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         )
         self.assertEqual(combined("", ""), "")
 
+    def test_dd_ins_provisions_heading_split_by_ocr(self):
+        # OCR puts "Plan" and "provisions" on rows 4pt apart.
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 6 * len(text), "top": top, "bottom": top + 7}
+
+        page = [
+            word("Plan", 33, 132), word("provisions", 79, 136.1),
+            word("Provisions", 44, 176), word("Description", 220, 176),
+            word("Missing", 44, 212), word("Tooth", 81, 212), word("Coverage", 111, 212),
+            word("Benefits", 220, 212), word("are", 270, 212), word("included", 292, 212),
+            word("in", 220, 225.5), word("this", 240, 225.5), word("plan.", 270, 225.5),
+            word("COB", 43, 253), word("Rule", 68, 253), word("Standard:", 220, 253),
+            word("lesser", 220, 266.5), word("of", 260, 266.5), word("two.", 280, 266.5),
+            word("Assignment", 43, 294), word("of", 110, 294), word("Benefits", 125, 294),
+            word("N/A", 220, 294),
+            word("https:/Avww.deltadentalins.com/provider-tools", 24, 330),
+        ]
+        self.assertEqual(
+            imagen_row_form._metlife_provision_value([page], "cob rule"),
+            "Standard: lesser of two.",
+        )
+        self.assertEqual(
+            imagen_row_form._metlife_provision_value([page], "missing tooth coverage"),
+            "Benefits are included in this plan.",
+        )
+
+    def test_dd_ins_ocr_reads_pages_with_border_dashes(self):
+        pages = [[{"text": "-", "x0": 1, "x1": 2, "top": 1, "bottom": 2}] * 4] * 27
+        with mock.patch.object(
+            imagen_row_form, "_read_pdf_text_and_words", return_value=("", [], pages)
+        ), mock.patch.object(
+            imagen_row_form, "_ocr_image_only_pages_words", return_value=("", {})
+        ) as ocr:
+            imagen_row_form.extract_dd_ins_fields_from_pdf_bytes(b"")
+        args, kwargs = ocr.call_args
+        self.assertGreaterEqual(args[2], 27)
+        self.assertEqual(kwargs.get("max_text_words"), 1)
+
+    def test_dd_ins_overview_percent_on_same_line(self):
+        text = (
+            "Treatment type Contract benefit level\n"
+            "Preventive\n80% - 100% 70% - 100% 70% - 90%\n"
+            "Restorative 50% - 80% 50% - 70% 50% - 70%\n"
+            "Treatment type Contract benefit level\nRestorative Procedures\n"
+        )
+        overview = imagen_row_form._dd_ins_overview_percent
+        self.assertEqual(overview(text, "Restorative"), "50% - 80%")
+        self.assertEqual(overview(text, "Preventive"), "80% - 100%")
+
+    def test_dd_ins_code_answers_blank_when_block_missing(self):
+        with mock.patch.object(
+            imagen_row_form, "_read_pdf_text_and_words", return_value=("", [], [[]])
+        ), mock.patch.object(
+            imagen_row_form, "_ocr_image_only_pages_words",
+            return_value=("D1206 D1208 D1351 D2140 D2391 D2740\nD1206 100%\n", {}),
+        ):
+            found = imagen_row_form.extract_dd_ins_fields_from_pdf_bytes(b"")[1]
+        for key in (
+            "crowns_downgrade", "downgrades_posterior_composites", "arestin_d4381",
+            "arestin_d4381_limitations", "quads_allowed_one_day",
+        ):
+            self.assertNotIn(key, found)
+        self.assertEqual(found["paid_at_prep_or_seat"], "Seat Date")
+
     def test_dd_ins_crowns_downgrade_falls_back_to_d2751(self):
         downgrade = imagen_row_form._dd_ins_crowns_downgrade
         # D2740 present wins, even without a percentage.
@@ -4430,7 +4494,8 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         # No D2740: D2751 decides.
         self.assertEqual(downgrade("02751 50%\n"), "Covered")
         self.assertEqual(downgrade("02751 Not covered\n"), "Not Covered")
-        self.assertEqual(downgrade(""), "Not Covered")
+        # Neither code in the PDF: left blank.
+        self.assertEqual(downgrade(""), "")
 
     def test_dd_ins_fluoride_reads_d1206_and_d1208(self):
         text = "01206 100%\nContract benefit level\n01208 100%\n"

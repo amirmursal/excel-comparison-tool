@@ -4950,6 +4950,13 @@ def _metlife_provision_entries(page_word_lists):
         if len(tokens) <= 3 and "plan" in tokens and "provisions" in tokens:
             start = index + 1
             break
+        # OCR can split the heading: "Plan" and "provisions" 4pt apart.
+        if tokens == ["plan"] and index + 1 < len(rows):
+            next_page, next_top, next_row = rows[index + 1]
+            next_tokens = [_word_token(word) for word in next_row]
+            if next_page == _page and next_top - _top <= 8 and next_tokens == ["provisions"]:
+                start = index + 2
+                break
     if start is None:
         return []
     section = rows[start:start + 120]
@@ -4986,7 +4993,10 @@ def _metlife_provision_entries(page_word_lists):
     for page_index, top, row in section:
         row_text = " ".join(str(w.get("text") or "") for w in row)
         # Browser print header/footer: URL, "12/12/26, 12:08 AM", "4/5".
-        if re.match(r"\s*(https?://|\d{1,2}/\d{1,2}/\d{2,4},\s*\d{1,2}:\d{2}|\d+/\d+\s*$)", row_text):
+        if re.match(r"\s*(https?:/|\d{1,2}/\d{1,2}/\d{2,4},\s*\d{1,2}:\d{2}|\d+/\d+\s*$)", row_text):
+            continue
+        # DD INS column header row, repeated on each page.
+        if [_word_token(word) for word in row] == ["provisions", "description"]:
             continue
         # The patient banner ("Cindy M Oldham XXXXXXX8265 Search Again")
         # starts the next portal page. Anything left of the key column is a
@@ -5363,9 +5373,14 @@ def _dd_ins_d4910_combined_d1110(d4910_limit, d1110_limit):
 
 
 def _dd_ins_crowns_downgrade(text):
-    """Covered answer from D2740; D2751 when D2740 is not in the PDF."""
-    code = "D2740" if _dd_ins_has_code(text, "D2740") else "D2751"
-    return _dd_ins_covered_answer(text, code)
+    """Covered answer from D2740; D2751 when D2740 is not in the PDF.
+
+    Blank when neither code has a Benefits search block.
+    """
+    for code in ("D2740", "D2751"):
+        if _dd_ins_has_code(text, code):
+            return _dd_ins_covered_answer(text, code)
+    return ""
 
 
 def _dd_ins_procedure_subtext(text, code):
@@ -5752,6 +5767,40 @@ def _ocr_page_words(page, config=""):
     return words
 
 
+def _dd_ins_ocr_mailing_block(pdf_bytes, layout_pages):
+    """Text of the "Claims mailing address" block, re-read with OCR.
+
+    Whole-page OCR of a screenshot print can drop the large heading and the
+    "PO Box" line. The block sits just above "Claim payer ID", so only that
+    area is read again. Returns "" when the payer ID row is not found or OCR
+    is not available.
+    """
+    target = None
+    for page_index, words in enumerate(layout_pages or []):
+        for row in _cluster_word_rows(words):
+            tokens = [_word_token(word) for word in sorted(row, key=lambda w: float(w.get("x0", 0)))]
+            if tokens[:3] == ["claim", "payer", "id"]:
+                target = (page_index, min(float(word.get("top", 0)) for word in row))
+                break
+        if target:
+            break
+    if target is None:
+        return ""
+    page_index, top = target
+    try:
+        import pdfplumber
+        import pytesseract
+
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            page = pdf.pages[page_index]
+            box = (0, max(0.0, top - 120), float(page.width) / 2, min(float(page.height), top + 14))
+            image = page.crop(box).to_image(resolution=_OCR_RESOLUTION).original
+            return pytesseract.image_to_string(image, config="--psm 6")
+    except Exception as error:  # OCR is a best-effort fallback.
+        logger.warning("DD INS mailing address OCR skipped: %s", error)
+        return ""
+
+
 def _dd_ins_popup_column(words, header, header_tail=(), width=200):
     """Column text under a header in a procedure pop-up ("Limitation | Age |
     Tooth code").
@@ -6091,8 +6140,12 @@ def _dd_ins_overview_percent(text, treatment_type):
             continue
         if not in_table or not name_re.match(line):
             continue
+        # OCR can put the percentages on the treatment type's own line
+        # ("Restorative 50% - 80% 50% - 70% 50% - 70%").
+        same_line = line[name_re.match(line).end():].strip()
         following = [value for value in lines[index + 1:index + 4] if value]
-        for value in following[:2]:
+        candidates = ([same_line] if same_line else []) + following[:2]
+        for value in candidates:
             value = _DD_INS_MARKER_RE.sub(" ", value).strip()
             match = _DD_INS_PERCENT_RE.match(value)
             if match:
@@ -6149,7 +6202,8 @@ def _dd_ins_benefits_overview_network(text):
 
 # Screenshot pages to OCR: page 1 plus the first page of each Benefits search
 # printout (4 more in the sample). About 0.6s each.
-_DD_INS_OCR_MAX_PAGES = 8
+# Screenshot-only prints put Benefits search on page 20+; OCR every page.
+_DD_INS_OCR_MAX_PAGES = 40
 
 # Fields from the page 1 screenshot (member header and Benefits overview).
 # _override_pms_subscriber_id: Member ID replaces the link Subscriber ID.
@@ -7404,14 +7458,13 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     return text, found
 
 
-def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
-    """Fields read from a DD INS PDF. Field mappings are added per field.
+def _dd_ins_plan_fields(text, pages):
+    """Mailing address, payer ID, provisions, maximums and deductibles.
 
-    The DD INS portal print's first page is a screenshot (member table with
-    Member ID), so the first image-only page is read with OCR.
+    Read from the text layer first; screenshot-only prints read them again
+    from OCR text and OCR'd page words.
     """
-    text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
-    found = {"_plan_notes": []}
+    found = {}
     address = _dd_ins_mailing_address(text)
     if address:
         found["insurance_mailing_address"] = address
@@ -7423,11 +7476,11 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
         found["insurance_company_phone"] = company_phone
     # Plan provisions table: Provisions "COB Rule" -> its Description.
     # The table reader is shared with MetLife (same key/description layout).
-    cob_rule = _metlife_provision_value(page_word_lists, "cob rule")
+    cob_rule = _metlife_provision_value(pages, "cob rule")
     if cob_rule:
         found["coordination_of_benefits"] = cob_rule
     missing_tooth = _dd_ins_included_answer(
-        _metlife_provision_value(page_word_lists, "missing tooth coverage")
+        _metlife_provision_value(pages, "missing tooth coverage")
     )
     if missing_tooth:
         found["missing_tooth_clause"] = missing_tooth
@@ -7456,30 +7509,59 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     if family_remaining:
         found["family_deductible_met"] = family_remaining
     deductible_applies = _dd_ins_treatment_types(
-        page_word_lists, "Calendar Family Deductible"
-    ) or _dd_ins_treatment_types(page_word_lists, "Fiscal Family Deductible")
+        pages, "Calendar Family Deductible"
+    ) or _dd_ins_treatment_types(pages, "Fiscal Family Deductible")
     if deductible_applies:
         found["deductible_applies_to"] = deductible_applies
     # Yes when Preventive is a Treatment type of the Calendar Individual
     # Maximum row (Maximums section), as MetLife answers it.
     max_types = _dd_ins_treatment_types(
-        page_word_lists, "Calendar Individual Maximum"
-    ) or _dd_ins_treatment_types(page_word_lists, "Fiscal Individual Maximum")
+        pages, "Calendar Individual Maximum"
+    ) or _dd_ins_treatment_types(pages, "Fiscal Individual Maximum")
     if max_types:
         found["preventative_subject_to_annual_max"] = (
             "Yes" if re.search(r"\bpreventi?v", max_types, re.IGNORECASE) else "No"
         )
+    return found
+
+
+def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
+    """Fields read from a DD INS PDF. Field mappings are added per field.
+
+    The DD INS portal print's first page is a screenshot (member table with
+    Member ID), so the first image-only page is read with OCR.
+    """
+    text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
+    found = {"_plan_notes": []}
+    found.update(_dd_ins_plan_fields(text, page_word_lists))
     # Page 1 (member header, Benefits overview) and the first page of each
     # Benefits search printout are screenshots. OCR them once, in page order.
     # --psm 6 reads a screenshot as one block of rows; the default page mode
     # misread "80%" as "go%" in the Benefits overview table.
     ocr_text, ocr_pages = _ocr_image_only_pages_words(
-        pdf_bytes, page_word_lists, _DD_INS_OCR_MAX_PAGES, config="--psm 6"
+        pdf_bytes,
+        page_word_lists,
+        _DD_INS_OCR_MAX_PAGES,
+        config="--psm 6",
+        # Screenshot pages can carry a few table-border "-" in the text
+        # layer; those pages are still image-only.
+        max_text_words=1,
     )
     # Text pages plus OCR'd screenshot pages, in page order, for layout readers.
     layout_pages = [
         ocr_pages.get(index, words) for index, words in enumerate(page_word_lists)
     ]
+    if ocr_pages:
+        for key, value in _dd_ins_plan_fields(ocr_text, layout_pages).items():
+            found.setdefault(key, value)
+        if "insurance_mailing_address" not in found:
+            block = _dd_ins_ocr_mailing_block(pdf_bytes, layout_pages)
+            address = _dd_ins_mailing_address(block)
+            if address:
+                found["insurance_mailing_address"] = address
+            company_phone = _dd_ins_insurance_company_phone(block)
+            if company_phone:
+                found.setdefault("insurance_company_phone", company_phone)
     header_readers = _DD_INS_HEADER_READERS
     header = {key: reader(text) for key, reader in header_readers}
     for key, reader in header_readers:
@@ -7606,7 +7688,9 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     composite_limit = _dd_ins_procedure_limitation(layout_pages, "D2391", member_type)
     if composite_limit:
         found["posterior_composite_d2391_limitations"] = composite_limit
-    found["downgrades_posterior_composites"] = "Yes" if composite else "No"
+    # Left blank when the PDF has no D2391 block (only listed in the tabs).
+    if composite or _dd_ins_has_code(text, "D2391"):
+        found["downgrades_posterior_composites"] = "Yes" if composite else "No"
     # The text layer prints D2740 as "02740".
     crown = _dd_ins_procedure_percent(text, "D2740")
     if crown:
@@ -7615,7 +7699,9 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     if crown_limit:
         found["crown_d2740_limitations"] = crown_limit
     # Crowns Downgrade: "Covered" when D2740 (else D2751) has a percentage.
-    found["crowns_downgrade"] = _dd_ins_crowns_downgrade(text)
+    crowns_downgrade = _dd_ins_crowns_downgrade(text)
+    if crowns_downgrade:
+        found["crowns_downgrade"] = crowns_downgrade
     # DD INS pays crowns on the seat date.
     found["paid_at_prep_or_seat"] = "Seat Date"
     # The text layer prints D2950 as "02950".
@@ -7666,10 +7752,14 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     if srp_limit:
         found["srp_d4341_limitations"] = srp_limit
     # D4381 Arestin: both cells say "Covered" when D4341 has a percentage.
-    arestin = "Covered" if srp else "Not Covered"
-    found["arestin_d4381"] = arestin
-    found["arestin_d4381_limitations"] = arestin
-    found["quads_allowed_one_day"] = _dd_ins_quads_allowed(srp_limit)
+    # Arestin and quads are left blank when the PDF has no D4341 block.
+    has_d4341 = bool(srp or srp_limit) or _dd_ins_has_code(text, "D4341")
+    if has_d4341:
+        arestin = "Covered" if srp else "Not Covered"
+        found["arestin_d4381"] = arestin
+        found["arestin_d4381_limitations"] = arestin
+    if has_d4341:
+        found["quads_allowed_one_day"] = _dd_ins_quads_allowed(srp_limit)
     denture = _dd_ins_procedure_percent(text, "D5110")
     if denture:
         found["denture_d5110"] = denture
