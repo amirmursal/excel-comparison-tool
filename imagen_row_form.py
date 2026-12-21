@@ -4425,17 +4425,15 @@ def _metlife_ortho_age_limits(page_word_lists):
             row_top = min(float(word.get("top", 0)) for word in row)
             if row_top <= provisions_top:
                 continue
-            left = [word for word in row if float(word.get("x0", 0)) < 580]
+            # Key column: words before the first wide gap. Large-scale prints
+            # start the value column left of x=580.
+            left = _metlife_key_words(row)
             tokens = {_word_token(word) for word in left}
             if not {"maximum", "age", "for"} <= tokens:
                 continue
             if index + 1 >= len(rows):
                 continue
-            next_left = [
-                word
-                for word in rows[index + 1]
-                if float(word.get("x0", 0)) < 580
-            ]
+            next_left = _metlife_key_words(rows[index + 1])
             if "orthodontics" not in {_word_token(word) for word in next_left}:
                 continue
             key_index = index

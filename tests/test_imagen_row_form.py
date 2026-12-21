@@ -7286,5 +7286,31 @@ class MetLifeAdaThreeLineHeaderTest(unittest.TestCase):
         )
 
 
+class MetLifeLargeScaleOrthoAgeTest(unittest.TestCase):
+    def test_ortho_age_when_value_column_starts_left_of_580(self):
+        # Large-scale print: keys at x=205, values at x=506.
+        words = [
+            {"text": text, "x0": x0, "x1": x0 + width, "top": top, "bottom": top + 14}
+            for x0, width, top, text in [
+                (205, 80, 4000, "Plan"), (290, 90, 4000, "Provisions"),
+                (205, 85, 4322, "Maximum"), (299, 30, 4322, "age"),
+                (336, 25, 4322, "for"), (506, 45, 4322, "Child:"),
+                (558, 25, 4322, "26,"), (588, 30, 4322, "End"),
+                (625, 20, 4322, "Of"), (650, 50, 4322, "Month"),
+                (205, 110, 4349, "orthodontics"), (506, 70, 4349, "Student:"),
+                (582, 25, 4349, "26,"), (612, 30, 4349, "End"),
+                (649, 20, 4349, "Of"), (674, 50, 4349, "Month"),
+                (506, 85, 4376, "Employee:"), (598, 25, 4376, "No"),
+                (627, 30, 4376, "age"), (663, 35, 4376, "limit"),
+                (205, 50, 4454, "Ortho"), (262, 75, 4454, "payment"),
+                (345, 60, 4454, "method"), (506, 70, 4454, "Monthly"),
+            ]
+        ]
+        self.assertEqual(
+            imagen_row_form._metlife_ortho_age_limits([words]),
+            "Child: 26, End Of Month Student: 26, End Of Month Employee: No age limit",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
