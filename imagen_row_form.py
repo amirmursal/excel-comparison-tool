@@ -6432,29 +6432,50 @@ def _dd_toolkit_benefit_breakdown_text(text):
     start = re.search(r"\bBenefit\s+Breakdown\b", text, re.IGNORECASE)
     if not start:
         return ""
-    section = text[start.end():]
-    # OCR can garble "Member Details" ("M e m be r Deta I Iso"), so the
-    # next printout sections end it too.
-    end = re.search(
-        r"\bMember\s+Details\b|\bAll\s+Family\s+Members\b|\bMember\s+Alternate\s+ID\b"
-        r"|^Routine\s+Procedures\b|^Coverages\b|^Exclusions\s+And\s+Limitations\b",
-        section,
-        re.IGNORECASE | re.MULTILINE,
-    )
+    return _dd_toolkit_breakdown_until_end(text[start.end():])
+
+
+# OCR can garble "Member Details" ("M e m be r Deta I Iso"), so the next
+# printout sections end a Benefit Breakdown section too.
+_DD_TOOLKIT_BREAKDOWN_END_RE = re.compile(
+    r"\bMember\s+Details\b|\bAll\s+Family\s+Members\b|\bMember\s+Alternate\s+ID\b"
+    r"|^Routine\s+Procedures\b|^Coverages\b|^Exclusions\s+And\s+Limitations\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+# Page header of every Benefit Breakdown printout page:
+# "Patient Name: LEVI RUSSELL Client/Sub-Client#: 3644-0001 Relationship: ...".
+_DD_TOOLKIT_BREAKDOWN_PAGE_HEADER_RE = re.compile(
+    r"^Patient\s+Name:.*\bClient\s*/\s*Sub-?\s*Client", re.IGNORECASE | re.MULTILINE
+)
+
+
+def _dd_toolkit_breakdown_until_end(section):
+    end = _DD_TOOLKIT_BREAKDOWN_END_RE.search(section)
     return section[:end.start()] if end else section
 
 
 def _dd_toolkit_benefit_breakdown_blocks(text):
     """Every Benefit Breakdown section in text (a second OCR pass is
     appended as its own block), first one first.
+
+    Printout pages 2+ do not repeat the "Benefit Breakdown" heading, and a
+    print can place them after the Member Details pages. A page header
+    ("Patient Name: ... Client/Sub-Client#") outside every headed section
+    starts its own block.
     """
     text = str(text or "")
-    blocks = []
+    found = []  # (start, end, block)
     for start in re.finditer(r"\bBenefit\s+Breakdown\b", text, re.IGNORECASE):
-        block = _dd_toolkit_benefit_breakdown_text(text[start.start():])
+        block = _dd_toolkit_breakdown_until_end(text[start.end():])
         if block:
-            blocks.append(block)
-    return blocks
+            found.append((start.start(), start.end() + len(block), block))
+    for header in _DD_TOOLKIT_BREAKDOWN_PAGE_HEADER_RE.finditer(text):
+        if any(begin <= header.start() < end for begin, end, _block in found):
+            continue
+        block = _dd_toolkit_breakdown_until_end(text[header.start():])
+        if block:
+            found.append((header.start(), header.start() + len(block), block))
+    return [block for _begin, _end, block in sorted(found, key=lambda item: item[0])]
 
 
 # Note bullet: "•", or what OCR reads it as ("*", "+", "¢", "«", "°", "e").
@@ -6487,18 +6508,29 @@ _DD_TOOLKIT_TABLE_HEADINGS = (
     "Implants",
     "Orthodontic Services",
 )
+def _dd_toolkit_heading_pattern(name):
+    """Regex for a table heading with any spacing between its letters. The
+    text layer can move a space into a word ("All OtherR adiographs",
+    "MinorR estorative", "OrthodonticS ervices").
+    """
+    return r"\s*".join(re.escape(char) for char in name if not char.isspace())
+
+
 _DD_TOOLKIT_TABLE_HEADING_RE = re.compile(
     r"^(?:%s)(?:\s+%%.*)?\s*$"
-    % "|".join(re.escape(name).replace(r"\ ", r"\s+") for name in _DD_TOOLKIT_TABLE_HEADINGS),
+    % "|".join(_dd_toolkit_heading_pattern(name) for name in _DD_TOOLKIT_TABLE_HEADINGS),
     re.IGNORECASE,
 )
+_DD_TOOLKIT_ORTHO_HEADING = r"^" + _dd_toolkit_heading_pattern("Orthodontic Services") + r"\b"
 
 
 def _dd_toolkit_block_notes(block, section):
     """Notes under one table heading in one Benefit Breakdown block."""
     lines = [line.strip() for line in block.splitlines()]
     # A heading may carry its column names: "Diagnostic % Waiting Period Met Date".
-    heading = re.compile(rf"^{re.escape(section)}(?:\s+%.*)?\s*$", re.IGNORECASE)
+    heading = re.compile(
+        rf"^{_dd_toolkit_heading_pattern(section)}(?:\s+%.*)?\s*$", re.IGNORECASE
+    )
     for index, line in enumerate(lines):
         if not heading.match(line):
             continue
@@ -6547,7 +6579,10 @@ def _dd_toolkit_missing_tooth_clause(text):
     notes = _dd_toolkit_section_notes(text, "Prosthodontics")
     if not notes:
         return ""
-    if re.search(r"\bpayment\s+will\s+be\s+made\b", notes[-1], re.IGNORECASE):
+    # Usually the last note, but a plan can print it first.
+    if any(
+        re.search(r"\bpayment\s+will\s+be\s+made\b", note, re.IGNORECASE) for note in notes
+    ):
         return "No MTC"
     return "MTC"
 
@@ -6561,10 +6596,10 @@ def _dd_toolkit_table_met_date(text, table="Diagnostic"):
     gives "N/A" (the text layer prints N/A as "NIA" / "N1A"). A date in that
     column is returned as printed.
     """
-    lines = _dd_toolkit_benefit_breakdown_text(text).splitlines()
     header = re.compile(
         rf"^\s*{re.escape(table)}\s+%\s+Waiting\s+Period\s+Met\s+Date\b", re.IGNORECASE
     )
+    lines = _dd_toolkit_breakdown_with(text, header.pattern).splitlines()
     for index, line in enumerate(lines):
         if not header.match(line):
             continue
@@ -6720,14 +6755,25 @@ def _dd_toolkit_arestin_limitation(notes):
     return "No info on web"
 
 
+def _dd_toolkit_breakdown_with(text, pattern):
+    """First Benefit Breakdown block where pattern matches (multiline,
+    case-insensitive); "" when none does. Later printout pages can be their
+    own block, so a table is not always in the first one.
+    """
+    for block in _dd_toolkit_benefit_breakdown_blocks(text):
+        if re.search(pattern, block, re.IGNORECASE | re.MULTILINE):
+            return block
+    return ""
+
+
 def _dd_toolkit_ortho_line(text, prefix):
     """Line starting with prefix below the Orthodontic Services table (these
     lines are not bullets), joined with its wrapped lower-case continuation
     lines. None when there is no Orthodontic Services heading; "" when no
     line starts with prefix.
     """
-    breakdown = _dd_toolkit_benefit_breakdown_text(text)
-    heading = re.search(r"^Orthodontic\s+Services\b", breakdown, re.IGNORECASE | re.MULTILINE)
+    breakdown = _dd_toolkit_breakdown_with(text, _DD_TOOLKIT_ORTHO_HEADING)
+    heading = re.search(_DD_TOOLKIT_ORTHO_HEADING, breakdown, re.IGNORECASE | re.MULTILINE)
     if not heading:
         return None
     lines = [line.strip() for line in breakdown[heading.end():].splitlines()]
@@ -6755,8 +6801,8 @@ def _dd_toolkit_quads_per_day(text):
     Services table; "No info on web" when none mentions quads, "" when there
     is no Orthodontic Services table.
     """
-    breakdown = _dd_toolkit_benefit_breakdown_text(text)
-    heading = re.search(r"^Orthodontic\s+Services\b", breakdown, re.IGNORECASE | re.MULTILINE)
+    breakdown = _dd_toolkit_breakdown_with(text, _DD_TOOLKIT_ORTHO_HEADING)
+    heading = re.search(_DD_TOOLKIT_ORTHO_HEADING, breakdown, re.IGNORECASE | re.MULTILINE)
     if not heading:
         return ""
     lines = [
@@ -6907,21 +6953,32 @@ def _dd_toolkit_d4910_combined(notes):
 
 def _dd_toolkit_breakdown_page_indexes(ocr_pages):
     """OCR'd page indexes from the one with "Benefit Breakdown" up to the
-    member details printout (Member Alternate ID / Routine Procedures).
+    member details printout (Member Alternate ID / Routine Procedures), plus
+    later printout pages ("Patient Name: ... Client/Sub-Client#" header) that
+    a print places after the member details pages.
     """
     indexes = []
     started = False
+    in_run = False
     for index in sorted(ocr_pages or {}):
         page_text = " ".join(str(w.get("text", "")) for w in ocr_pages[index])
+        member_details = re.search(
+            r"\bAlternate\s+ID\b|\bRoutine\s+Procedures\b", page_text, re.IGNORECASE
+        )
         if not started and re.search(r"\bBenefit\s+Breakdown\b", page_text, re.IGNORECASE):
-            started = True
+            started = in_run = True
+            indexes.append(index)
+            continue
         if not started:
             continue
-        if indexes and re.search(
-            r"\bAlternate\s+ID\b|\bRoutine\s+Procedures\b", page_text, re.IGNORECASE
+        if in_run and member_details:
+            in_run = False
+        if in_run:
+            indexes.append(index)
+        elif re.search(r"\bClient\s*/\s*Sub-?\s*Client", page_text, re.IGNORECASE) and not (
+            re.search(r"\bAlternate\s+ID\b", page_text, re.IGNORECASE)
         ):
-            break
-        indexes.append(index)
+            indexes.append(index)
     return set(indexes)
 
 
@@ -7364,8 +7421,13 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     if denture:
         found["denture_d5110"] = denture
     prostho_notes = _dd_toolkit_section_notes(text, "Prosthodontics")
-    if denture and len(prostho_notes) >= 2:
-        found["denture_d5110_limitations"] = prostho_notes[1]
+    # The note about dentures; when none names them, the second note.
+    denture_note = next(
+        (note for note in prostho_notes if re.search(r"\bdentures?\b", note, re.IGNORECASE)),
+        prostho_notes[1] if len(prostho_notes) >= 2 else "",
+    )
+    if denture and denture_note:
+        found["denture_d5110_limitations"] = denture_note
     # D6010: "%" from the Implants table; Limitations is the table's first note.
     implant = _dd_toolkit_code_percent(text, "D6010")
     if implant:

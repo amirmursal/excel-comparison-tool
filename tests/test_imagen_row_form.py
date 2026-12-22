@@ -7377,5 +7377,74 @@ class MetLifeLargeScaleOrthoAgeTest(unittest.TestCase):
         )
 
 
+
+class DdToolkitOutOfOrderPagesTest(unittest.TestCase):
+    # Page 1 of the Benefit Breakdown printout, then the Member Details
+    # printout, then printout pages 2+ (no "Benefit Breakdown" heading).
+    TEXT = (
+        "Benefit Breakdown\n"
+        "Diagnostic % Waiting Period Met Date\n"
+        "D0120 Oral Exam 100% N/A\n"
+        "* Oral examinations are payable twice per calendar year.\n"
+        "mbb_2026_DOT Page 1\n"
+        "All Family Members Member Alternate ID: 905534954\n"
+        "Routine Procedures PRINT SECTION\n"
+        "Patient Name: LEVI RUSSELL Client/Sub-Client#: 3644-0001 Relationship: DEPENDENT\n"
+        "All OtherR adiographs\n"
+        "00210 Xrays 100% NIA\n"
+        "• Full mouth x-rays or a panorex are payable once in a five-year period.\n"
+        "MinorR estorative\n"
+        "02391 Resin 80% NIA\n"
+        "• Posterior composite resin restorations are covered services.\n"
+        "Prosthodontics\n"
+        "05110 Denture 50% NIA\n"
+        "• Payment will be made to replace a tooth that has been missing prior to coverage.\n"
+        "• Bridgework is limited to once in a five year period.\n"
+        "• Full and partial dentures are limited to once in a five year period.\n"
+        "OrthodonticS ervices\n"
+        "08080 Ortho 50% NIA\n"
+        "Delta Dental pays for crowns based on the seat/delivery date of the permanent appliance.\n"
+    )
+
+    def test_later_printout_pages_are_read(self):
+        text = self.TEXT
+        self.assertEqual(imagen_row_form._dd_toolkit_code_percent(text, "D0210"), "100%")
+        self.assertEqual(imagen_row_form._dd_toolkit_code_percent(text, "D2391"), "80%")
+        self.assertEqual(imagen_row_form._dd_toolkit_code_percent(text, "D0120"), "100%")
+        self.assertEqual(
+            imagen_row_form._dd_toolkit_section_notes(text, "Minor Restorative"),
+            ["Posterior composite resin restorations are covered services."],
+        )
+        self.assertTrue(
+            imagen_row_form._dd_toolkit_paid_at_prep_or_seat(text).startswith(
+                "Delta Dental pays"
+            )
+        )
+        self.assertEqual(imagen_row_form._dd_toolkit_missing_tooth_clause(text), "No MTC")
+
+    def test_header_inside_headed_section_is_not_read_twice(self):
+        text = (
+            "Benefit Breakdown\nDiagnostic % Waiting Period Met Date\n"
+            "D0120 Oral Exam 100% N/A\nmbb Page 1\n"
+            "Patient Name: A B Client/Sub-Client#: 1-1 Relationship: SELF\n"
+            "Preventive\nD1110 Cleaning 100% NIA\n"
+        )
+        self.assertEqual(len(imagen_row_form._dd_toolkit_benefit_breakdown_blocks(text)), 1)
+
+    def test_breakdown_pages_after_member_details_are_ocr_again(self):
+        def page(text):
+            return [{"text": word} for word in text.split()]
+
+        pages = {
+            0: page("Benefit Breakdown Diagnostic"),
+            3: page("All Family Members Member Alternate ID: 1"),
+            7: page("Patient Name: A Client/Sub-Client#: 1 Preventive"),
+            8: page("Patient Name: A Client/Sub-Client#: 1 Prosthodontics"),
+        }
+        self.assertEqual(
+            imagen_row_form._dd_toolkit_breakdown_page_indexes(pages), {0, 7, 8}
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
