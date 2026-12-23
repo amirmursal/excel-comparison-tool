@@ -7344,7 +7344,13 @@ def imagen_row_extract_pdf():
     source = imagen_row_form.pdf_source_from_form(request.form)
     if not source:
         return jsonify({"error": "Select a PDF source before uploading."}), 400
-    reader = imagen_row_form.pdf_reader_for_source(source)
+    imagen_row_form.normalize_network_status(current, source)
+    network = imagen_row_form.network_choice(current.get("provider_network_status"))
+    if imagen_row_form.mapped_source_needs_network(source) and not network:
+        return jsonify(
+            {"error": "Fill Provider Network Status with In or Out before uploading the PDF."}
+        ), 400
+    reader = imagen_row_form.pdf_reader_for_source(source, network)
     try:
         text, extracted = reader(pdf.read())
     except Exception as exc:
@@ -7374,6 +7380,7 @@ def _imagen_row_pdf_response(as_attachment, variant="bv"):
         request.form,
     )
     source = imagen_row_form.pdf_source_from_form(request.form)
+    imagen_row_form.normalize_network_status(values, source)
     missing = (
         imagen_row_form.missing_ev_fields(values, source)
         if variant == "ev"
@@ -20108,4 +20115,16 @@ if __name__ == "__main__":
     print("🚀 Starting Excel Comparison Tool...")
     print(f"📱 Open your browser and go to: http://localhost:{port}")
     print(f"🔄 Debug: {debug}, Reloader: {use_reloader}")
-    app.run(debug=debug, host="0.0.0.0", port=port, use_reloader=use_reloader)
+    # Carrier mappings are read once at startup; restart when one is saved.
+    mapping_files = [
+        os.path.join(imagen_row_form.IMAGEN_MAPPINGS_DIR, name)
+        for name in sorted(os.listdir(imagen_row_form.IMAGEN_MAPPINGS_DIR))
+        if name.endswith(".json")
+    ] if os.path.isdir(imagen_row_form.IMAGEN_MAPPINGS_DIR) else []
+    app.run(
+        debug=debug,
+        host="0.0.0.0",
+        port=port,
+        use_reloader=use_reloader,
+        extra_files=mapping_files,
+    )

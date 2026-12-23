@@ -3758,6 +3758,68 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         text = "Name Relationship Prev Basic Major\nSmith Wife 01/01/26 07/01/26 01/01/27\n"
         self.assertEqual(self._mapped(waiting, text), "Yes - 6 months, 12 months")
 
+    def test_network_choice_reads_in_or_out(self):
+        choice = imagen_row_form.network_choice
+        for text in ("In", "in", "IN-NETWORK", "In Network", " in "):
+            self.assertEqual(choice(text), "in", text)
+        for text in ("Out", "out", "Out of Network", "OUT-NETWORK", "OON"):
+            self.assertEqual(choice(text), "out", text)
+        for text in ("", "Premier", "within", "x"):
+            self.assertEqual(choice(text), "", text)
+
+    def test_network_status_is_normalized_for_network_sources(self):
+        normalize = imagen_row_form.normalize_network_status
+        self.assertEqual(
+            normalize({"provider_network_status": "in"}, "guardian")["provider_network_status"],
+            "In-Network",
+        )
+        self.assertEqual(
+            normalize({"provider_network_status": "OUT network"}, "guardian")["provider_network_status"],
+            "Out-of-Network",
+        )
+        self.assertEqual(
+            normalize({"provider_network_status": "Premier"}, "guardian")["provider_network_status"],
+            "Premier",
+        )
+        self.assertEqual(
+            normalize({"provider_network_status": "in"}, "dd_il")["provider_network_status"], "in"
+        )
+
+    def test_mapped_rule_network_override(self):
+        rule = {"type": "fixed", "value": "90% 80%", "extract": r"(\d{1,3}%)",
+                "network": {"out": {"extract": r"\d{1,3}%\s+(\d{1,3}%)"}}}
+        pick = imagen_row_form._mapped_rule_for_network
+        self.assertEqual(self._mapped(pick(rule, "in"), ""), "90%")
+        self.assertEqual(self._mapped(pick(rule, ""), ""), "90%")
+        self.assertEqual(self._mapped(pick(rule, "out"), ""), "80%")
+
+    def test_guardian_upload_needs_network_status(self):
+        import excel_comparison
+
+        self.assertTrue(imagen_row_form.mapped_source_needs_network("guardian"))
+        self.assertFalse(imagen_row_form.mapped_source_needs_network("dd_il"))
+        client = excel_comparison.app.test_client()
+        page = client.get("/imagen-row").get_data(as_text=True)
+        self.assertIn('id="pdf-network-warning"', page)
+        # PAGE_TEMPLATE is not a raw string; a single "\b" would reach the
+        # page as a backspace and the In / Out check would never match.
+        self.assertNotIn("\x08", page)
+        self.assertIn(r"/\bout(?![a-z])|\boon\b/", page)
+        self.assertIn('"guardian"', page.split("networkPdfSources = new Set(", 1)[1].split(")", 1)[0])
+        response = client.post(
+            "/imagen-row/extract-pdf",
+            data={
+                "pdf_source": "guardian",
+                "patient_name": "Hayes, Sean",
+                "pms_payer": "Guardian",
+                "provider_network_status": "",
+                "pdf": (io.BytesIO(b"%PDF-1.4"), "Hayes, Sean - Guardian.pdf"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("In or Out", response.get_json()["error"])
+
     def test_draft_tool_reads_marker_notes(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
         import draft_imagen_mapping as draft

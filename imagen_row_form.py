@@ -8693,10 +8693,53 @@ def _mapped_apply_post(value, rule, values=None):
     return value
 
 
-def extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping):
+def network_choice(text):
+    """"in" / "out" from what was typed in Provider Network Status
+    ("In", "in network", "IN-NETWORK", "Out of network", "OON"), else ""."""
+    text = str(text or "").strip().lower()
+    if re.search(r"\bout(?![a-z])|\boon\b", text):
+        return "out"
+    if re.search(r"\bin(?![a-z])|\binn\b", text):
+        return "in"
+    return ""
+
+
+NETWORK_STATUS_LABELS = {"in": "In-Network", "out": "Out-of-Network"}
+
+
+def normalize_network_status(values, source):
+    """For sources that read by network (Guardian), Provider Network
+    Status typed as any In / Out variant becomes "In-Network" /
+    "Out-of-Network". Other text and other sources are left as typed."""
+    if not mapped_source_needs_network(source):
+        return values
+    label = NETWORK_STATUS_LABELS.get(network_choice(values.get("provider_network_status")))
+    if label:
+        values["provider_network_status"] = label
+    return values
+
+
+def mapped_source_needs_network(source):
+    """Whether a mapped source reads In- or Out-of-network values, so
+    Provider Network Status must say In or Out before the upload."""
+    return bool((mapped_pdf_source(source) or {}).get("network_from_status"))
+
+
+def _mapped_rule_for_network(rule, network):
+    """The rule with its "network" override for "in" / "out" applied."""
+    override = (rule.get("network") or {}).get(network) if network else None
+    if not override:
+        return rule
+    merged = dict(rule)
+    merged.update(override)
+    return merged
+
+
+def extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping, network=""):
     """(text, found) for a mapped source; same shape as the other readers.
 
     Fields run in F-number order, so a "switch" can read a lower field.
+    "network" ("in" / "out") picks each rule's "network" override.
     """
     doc = _MappedDocument(pdf_bytes, ocr=mapping.get("ocr", True))
     found = {"_plan_notes": []}
@@ -8709,6 +8752,7 @@ def extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping):
     )
     for number, rule in ordered:
         key = IMAGEN_F_FIELD_KEYS[number]
+        rule = _mapped_rule_for_network(rule, network)
         reader = _MAPPED_RULES.get(rule.get("type"))
         if reader is None:
             logger.warning("Mapping %s F%d: unknown rule type %r", mapping.get("source"), number, rule.get("type"))
@@ -8750,8 +8794,9 @@ def mapped_ev_field_keys(mapping):
     return tuple(key for key in EV_FORM_FIELD_KEYS if key not in skip)
 
 
-def pdf_reader_for_source(source):
-    """Extractor for the selected PDF source dropdown value."""
+def pdf_reader_for_source(source, network=""):
+    """Extractor for the selected PDF source dropdown value. "network"
+    ("in" / "out") is used by mapped sources that read by network."""
     if source == PDF_SOURCE_METLIFE:
         return extract_metlife_fields_from_pdf_bytes
     if source == PDF_SOURCE_DD_INS:
@@ -8760,7 +8805,7 @@ def pdf_reader_for_source(source):
         return extract_dd_toolkit_fields_from_pdf_bytes
     mapping = mapped_pdf_source(source)
     if mapping:
-        return lambda pdf_bytes: extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping)
+        return lambda pdf_bytes: extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping, network)
     return extract_fields_from_pdf_bytes
 
 
@@ -10559,6 +10604,16 @@ PAGE_TEMPLATE = """
         .status.info { display: block; background: #eef2ff; color: #3730a3; }
         .status.error { display: block; background: #fdecea; color: #b71c1c; }
         .status.success { display: block; background: #e8f5e9; color: #1b5e20; }
+        .pdf-network-warning {
+            color: #c62828;
+            font-size: 13px;
+            font-weight: 600;
+            margin: 6px 0 0;
+        }
+        input.needs-network {
+            border-color: #c62828 !important;
+            box-shadow: 0 0 0 2px rgba(198, 40, 40, 0.15);
+        }
         .upload-box {
             border: 2px dashed #c5cae9;
             border-radius: 10px;
@@ -10739,6 +10794,9 @@ PAGE_TEMPLATE = """
                             <div class="form-group" style="margin-bottom: 0;">
                                 <label for="pdf">Upload PDF</label>
                                 <input type="file" id="pdf" name="pdf" accept="application/pdf,.pdf" disabled>
+                                <p id="pdf-network-warning" class="pdf-network-warning" role="alert" hidden>
+                                    Fill Provider Network Status with In or Out to upload the PDF.
+                                </p>
                             </div>
                         </div>
                     </div>
@@ -10788,9 +10846,37 @@ PAGE_TEMPLATE = """
         // (OCR of a scanned PDF takes tens of seconds).
         let lastReadPdfKey = null;
         let lastReadPlanNotes = [];
+        // Sources that read In- or Out-of-network values (Guardian): the
+        // upload waits for In / Out in Provider Network Status.
+        const networkPdfSources = new Set({{ network_pdf_sources | tojson }});
+        let lastReadNetwork = '';
+        function networkChoice(text) {
+            const value = String(text || '').trim().toLowerCase();
+            // PAGE_TEMPLATE is not a raw string: write regex escapes doubled.
+            if (/\\bout(?![a-z])|\\boon\\b/.test(value)) return 'out';
+            if (/\\bin(?![a-z])|\\binn\\b/.test(value)) return 'in';
+            return '';
+        }
+        function currentNetwork() {
+            const status = document.getElementById('provider_network_status');
+            return networkChoice(status ? status.value : '');
+        }
+        function sourceNeedsNetwork() {
+            return networkPdfSources.has(document.getElementById('pdf_source').value);
+        }
+        function updatePdfUploadAllowed() {
+            const source = document.getElementById('pdf_source').value;
+            const pdfInput = document.getElementById('pdf');
+            const warning = document.getElementById('pdf-network-warning');
+            const waiting = Boolean(source) && sourceNeedsNetwork() && !currentNetwork();
+            pdfInput.disabled = !source || waiting;
+            if (warning) warning.hidden = !waiting;
+            const status = document.getElementById('provider_network_status');
+            if (status) status.classList.toggle('needs-network', waiting);
+        }
         function uploadedPdfKey(file) {
             const source = document.getElementById('pdf_source').value;
-            return [source, file.name, file.size, file.lastModified].join('|');
+            return [source, currentNetwork(), file.name, file.size, file.lastModified].join('|');
         }
 
         function lockFilledInput(input) {
@@ -11158,6 +11244,7 @@ PAGE_TEMPLATE = """
                 setPayerPdfNote(payload.pms_payer_notice || '');
                 updateProcessButton();
                 lastReadPdfKey = pdfKey;
+                lastReadNetwork = currentNetwork();
                 lastReadPlanNotes = payload.plan_notes || [];
                 return { ok: true, updated: payload.updated || [], planNotes: payload.plan_notes || [] };
             } catch (err) {
@@ -11237,6 +11324,7 @@ PAGE_TEMPLATE = """
             });
             pdfFilledKeys.clear();
             lastReadPdfKey = null;
+            lastReadNetwork = '';
             lastReadPlanNotes = [];
             Object.keys(pdfReplacedValues).forEach(function (key) {
                 const input = document.getElementById(key);
@@ -11256,9 +11344,36 @@ PAGE_TEMPLATE = """
 
         document.getElementById('pdf_source').addEventListener('change', function () {
             clearPdfFilledFields();
-            document.getElementById('pdf').disabled = !this.value;
             applySourcePayer(this.value);
+            updatePdfUploadAllowed();
+            const status = document.getElementById('provider_network_status');
+            if (status && sourceNeedsNetwork() && !currentNetwork()) {
+                status.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                status.focus();
+            }
         });
+
+        const networkStatusInput = document.getElementById('provider_network_status');
+        const NETWORK_STATUS_LABELS = { in: 'In-Network', out: 'Out-of-Network' };
+        if (networkStatusInput) {
+            // On leaving the field: "in" / "OUT network" -> the standard text.
+            networkStatusInput.addEventListener('change', function () {
+                if (!sourceNeedsNetwork()) return;
+                const label = NETWORK_STATUS_LABELS[currentNetwork()];
+                if (label && this.value !== label) this.value = label;
+                updatePdfUploadAllowed();
+            });
+            networkStatusInput.addEventListener('input', function () {
+                updatePdfUploadAllowed();
+                if (sourceNeedsNetwork() && lastReadNetwork && currentNetwork() !== lastReadNetwork) {
+                    // In / Out changed after a read: the values are for the
+                    // other network, so clear them and read the PDF again.
+                    clearPdfFilledFields();
+                    updatePdfUploadAllowed();
+                    showStatus('Provider Network Status changed. Upload the PDF again.', 'info');
+                }
+            });
+        }
 
         document.getElementById('pdf').addEventListener('change', fillUploadedPdfNow);
 
@@ -11499,6 +11614,9 @@ def render_page(values, error=""):
         ev_field_keys=EV_FORM_FIELD_KEYS,
         dd_ins_ev_field_keys=list(DD_INS_EV_FORM_FIELD_KEYS),
         dd_toolkit_ev_field_keys=list(DD_TOOLKIT_EV_FORM_FIELD_KEYS),
+        network_pdf_sources=[
+            source for source in CARRIER_MAPPINGS if mapped_source_needs_network(source)
+        ],
         mapped_source_ev_field_keys={
             source: list(mapped_ev_field_keys(mapping))
             for source, mapping in CARRIER_MAPPINGS.items()

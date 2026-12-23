@@ -6,7 +6,8 @@
   "plan_id"
  ],
  "ocr": false,
- "_notes": "F4 (network status), F98 (subscriber ID), F99 (phone) are not in the web print: filled manually. Amounts are In network.",
+ "network_from_status": true,
+ "_notes": "Provider Network Status (F4) is typed by the user before the upload: In → In-Network values, Out → Out-Network values (each rule's \"network\".\"out\" override). F98 (subscriber ID) is filled manually.",
  "fields": {
   "F1": {
    "type": "regex",
@@ -37,7 +38,12 @@
    "occurrence": 1,
    "pick": "money",
    "index": 0,
-   "money": true
+   "money": true,
+   "network": {
+    "out": {
+     "row": "Dental Out of network"
+    }
+   }
   },
   "F7": {
    "type": "table_row",
@@ -46,7 +52,12 @@
    "occurrence": 1,
    "pick": "money",
    "index": 1,
-   "money": true
+   "money": true,
+   "network": {
+    "out": {
+     "row": "Dental Out of network"
+    }
+   }
   },
   "F8": {
    "type": "table_row",
@@ -55,7 +66,12 @@
    "occurrence": 1,
    "pick": "money",
    "index": 0,
-   "money": true
+   "money": true,
+   "network": {
+    "out": {
+     "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b"
+    }
+   }
   },
   "F9": {
    "type": "table_row",
@@ -64,7 +80,12 @@
    "occurrence": 1,
    "pick": "money",
    "index": -1,
-   "money": true
+   "money": true,
+   "network": {
+    "out": {
+     "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b"
+    }
+   }
   },
   "F10": {
    "type": "table_row",
@@ -73,7 +94,13 @@
    "occurrence": 2,
    "pick": "\\b\\d+(?=\\s*per\\s+family)",
    "index": 0,
-   "times_field": "F8"
+   "times_field": "F8",
+   "network": {
+    "out": {
+     "row": "Family",
+     "occurrence": 1
+    }
+   }
   },
   "F11": {
    "type": "table_row",
@@ -82,7 +109,13 @@
    "occurrence": 2,
    "pick": "\\b\\d+\\b",
    "index": -1,
-   "times_field": "F9"
+   "times_field": "F9",
+   "network": {
+    "out": {
+     "row": "Family",
+     "occurrence": 1
+    }
+   }
   },
   "F12": {
    "type": "table_row",
@@ -94,6 +127,11 @@
    "map": {
     "Yes": "Basic & Major only",
     "No": "Preventive, Basic & Major"
+   },
+   "network": {
+    "out": {
+     "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b"
+    }
    }
   },
   "F13": {
@@ -114,7 +152,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Cleanings",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F15": {
    "type": "column",
@@ -130,7 +173,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Fillings",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F16": {
    "type": "column",
@@ -146,7 +194,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Bridge",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F17": {
    "type": "column",
@@ -162,7 +215,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Endodontics",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F18": {
    "type": "column",
@@ -178,7 +236,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Periodontics",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F19": {
    "type": "column",
@@ -194,7 +257,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Oral Surgery",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F20": {
    "type": "regex",
@@ -228,7 +296,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Exams",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F24": {
    "type": "column",
@@ -262,7 +335,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Exams",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F26": {
    "type": "column",
@@ -296,7 +374,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "X-Rays",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F28": {
    "type": "column",
@@ -316,6 +399,24 @@
    "frequency": true,
    "default": "No Frequency"
   },
+  "F29": {
+   "type": "column",
+   "columns": [
+    "Service",
+    "Network",
+    "Category",
+    "Coinsurance",
+    "Message**",
+    "Last Visit*"
+   ],
+   "align": "left",
+   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "row": "X-Rays",
+   "column": "Message**",
+   "bullet": "D0210\\).*\\bor\\b.*D0330|D0330\\).*\\bor\\b.*D0210",
+   "found": "Yes",
+   "missing": "No"
+  },
   "F30": {
    "type": "column",
    "columns": [
@@ -330,7 +431,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Fillings",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F31": {
    "type": "column",
@@ -364,7 +470,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "X-Rays",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F33": {
    "type": "column",
@@ -398,7 +509,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Cleanings",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F35": {
    "type": "column",
@@ -432,7 +548,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Fluoride",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F37": {
    "type": "column",
@@ -484,7 +605,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Sealants",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F40": {
    "type": "column",
@@ -554,7 +680,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Fillings",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F44": {
    "type": "column",
@@ -606,7 +737,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Endodontics",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F47": {
    "type": "column",
@@ -640,7 +776,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Oral Surgery",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F49": {
    "type": "column",
@@ -674,7 +815,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Oral Surgery",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F51": {
    "type": "column",
@@ -698,7 +844,12 @@
    "type": "regex",
    "after": "^Search coverage by CDT code",
    "pattern": "^7953 Search[\\s\\S]*?^In-Network\\s+\\w+\\s+(\\d{1,3}%)",
-   "default": "Not Covered"
+   "default": "Not Covered",
+   "network": {
+    "out": {
+     "pattern": "^7953 Search[\\s\\S]*?^Out-Network\\s+\\w+\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F53": {
    "type": "regex",
@@ -720,7 +871,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Periodontal Maintenance",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F55": {
    "type": "column",
@@ -772,7 +928,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Periodontics",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F58": {
    "type": "column",
@@ -819,7 +980,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Periodontics",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F63": {
    "type": "column",
@@ -853,7 +1019,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Crown",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F65": {
    "type": "column",
@@ -904,7 +1075,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Crown",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F68": {
    "type": "column",
@@ -941,7 +1117,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Bridge",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F71": {
    "type": "column",
@@ -974,7 +1155,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Implants",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F73": {
    "type": "column",
@@ -1008,7 +1194,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Implants",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F75": {
    "type": "column",
@@ -1042,7 +1233,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Implants",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F77": {
    "type": "column",
@@ -1076,7 +1272,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Palliative",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F79": {
    "type": "column",
@@ -1110,7 +1311,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Anesthesia",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F81": {
    "type": "column",
@@ -1144,7 +1350,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Anesthesia",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F83": {
    "type": "column",
@@ -1178,7 +1389,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Fillings",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F85": {
    "type": "column",
@@ -1213,7 +1429,12 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Orthodontics",
    "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)"
+   "extract": "(\\d{1,3}%)",
+   "network": {
+    "out": {
+     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+    }
+   }
   },
   "F87": {
    "type": "regex",
@@ -1227,7 +1448,13 @@
    "occurrence": 2,
    "pick": "money",
    "index": -2,
-   "money": true
+   "money": true,
+   "network": {
+    "out": {
+     "row": "Orthodontic Out of network",
+     "occurrence": 1
+    }
+   }
   },
   "F89": {
    "type": "table_row",
@@ -1236,7 +1463,13 @@
    "occurrence": 2,
    "pick": "money",
    "index": -1,
-   "money": true
+   "money": true,
+   "network": {
+    "out": {
+     "row": "Orthodontic Out of network",
+     "occurrence": 1
+    }
+   }
   },
   "F91": {
    "type": "column",
@@ -1338,6 +1571,10 @@
   "F97": {
    "type": "regex",
    "pattern": "^Electronic Payor ID\\s*\\n\\s*(\\S+)"
+  },
+  "F99": {
+   "type": "fixed",
+   "value": "Guardian / 800-541-7846"
   }
  }
 }
