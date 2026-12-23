@@ -5362,10 +5362,22 @@ def _dd_ins_quads_allowed(limitation):
     Only the word quad/quads counts; "once per quadrant" is a frequency, not
     a per-day quad count.
     """
-    for sentence in re.split(r"(?<=\.)\s+", str(limitation or "")):
+    sentences = re.split(r"(?<=\.)\s+", str(limitation or ""))
+    answer = "No Limit"
+    for sentence in sentences:
         if re.search(r"\bquads?\b", sentence, re.IGNORECASE):
-            return _clean_extracted(sentence)
-    return "No Limit"
+            answer = _clean_extracted(sentence).rstrip(".")
+            break
+    # "Requires radiographs and periodontal charting." is added after it.
+    requires = next(
+        (
+            _clean_extracted(sentence).rstrip(".")
+            for sentence in sentences
+            if re.match(r"\s*requires\b", sentence, re.IGNORECASE)
+        ),
+        "",
+    )
+    return f"{answer} - {requires}" if requires else answer
 
 
 def _dd_ins_limitation_codes(limitation):
@@ -5391,8 +5403,55 @@ def _dd_ins_crowns_downgrade(text):
     """
     for code in ("D2740", "D2751"):
         if _dd_ins_has_code(text, code):
-            return _dd_ins_covered_answer(text, code)
+            return _dd_ins_downgrade_answer(text, code)
     return ""
+
+
+def _dd_ins_downgrade_answer(text, code):
+    """"No Downgrade" when the code has a percentage (covered), else
+    "Downgrade"."""
+    return "No Downgrade" if _dd_ins_procedure_percent(text, code) else "Downgrade"
+
+
+_DD_INS_DEDUCTIBLE_TYPES = tuple(
+    f"{period} {who} Deductible"
+    for period in ("Calendar", "Fiscal", "Carryover", "Contract", "Lifetime")
+    for who in ("Individual", "Family")
+)
+
+
+def _dd_ins_ortho_deductible(text, page_word_lists):
+    """Ortho Deductible from the Deductibles table.
+
+    "Ded Apply to Ortho" when a Deductible row lists Orthodontics as a
+    Treatment type, else "No Ded for Ortho". A Lifetime deductible covering
+    Orthodontics adds its amount: "Ded Apply to Ortho - Lifetime $50.00".
+    "" when the PDF has no Deductibles table.
+    """
+    if not re.search(r"^Deductibles\s*$", str(text or ""), re.IGNORECASE | re.MULTILINE):
+        return ""
+    ortho_types = [
+        name
+        for name in _DD_INS_DEDUCTIBLE_TYPES
+        if re.search(
+            r"\borthodontics?\b",
+            _dd_ins_treatment_types(page_word_lists, name),
+            re.IGNORECASE,
+        )
+    ]
+    if not ortho_types:
+        return "No Ded for Ortho"
+    lifetime = next((name for name in ortho_types if name.startswith("Lifetime")), "")
+    if lifetime:
+        row = re.search(
+            rf"^{re.escape(lifetime)}\b.*?(\$[\d,]+\.\d{{2}})",
+            str(text or ""),
+            re.IGNORECASE | re.MULTILINE,
+        )
+        amount = row.group(1) if row else ""
+        if amount:
+            return f"Ded Apply to Ortho - Lifetime {amount}"
+    return "Ded Apply to Ortho"
 
 
 def _dd_ins_procedure_subtext(text, code):
@@ -5580,30 +5639,64 @@ def _dd_ins_codes_value(code_values, separator=", "):
     return separator.join("%s-%s" % (code, value) for code, value in found)
 
 
-def _dd_ins_service_history(page_word_lists, codes, empty_label, member_type=""):
+def _dd_ins_service_dates(page_word_lists, code, member_type=""):
+    """Every date in a procedure's Service date column, newest first.
+
+    Returns (status, dates): ("date", ["05/28/2026", "11/13/2024", ...]),
+    ("none", []) when the column says "None", or ("", []) when the code or
+    column is not found.
+    """
+    value = _dd_ins_procedure_column(
+        page_word_lists, code, "service", "age", member_type
+    )
+    if not value:
+        return "", []
+    if re.match(r"none\b", value, re.IGNORECASE):
+        return "none", []
+    dates = sorted(
+        {
+            (int(year), int(month), int(day))
+            for month, day, year in re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", value)
+        },
+        reverse=True,
+    )
+    if not dates:
+        return "", []
+    return "date", [f"{month:02d}/{day:02d}/{year}" for year, month, day in dates]
+
+
+def _dd_ins_service_history(page_word_lists, codes, empty_label, member_type="", years=2):
     """History field from the Service date column of one or more codes.
 
-    The latest date per code, in the MetLife output style: one code with a
-    date gives "Last DOS 06/09/2026"; several give "Last DOS D0120
-    06/09/2026, Last DOS D0150 11/10/2016". Codes whose Service date is
-    "None" are left out; all "None" gives empty_label.
+    "DOS " then each code with its dates, newest first, codes joined with
+    ", ": "DOS D0120 05/28/2026, 11/13/2024, D0150 12/19/2017". Each code
+    keeps the dates within `years` years of its own latest date; years=None
+    keeps every date. Codes whose Service date is "None" are left out; when
+    no code has a date, empty_label.
     """
     seen = False
-    found = []
+    parts = []
     for code in codes:
-        status, date = _dd_ins_last_service_date(page_word_lists, code, member_type)
+        status, dates = _dd_ins_service_dates(page_word_lists, code, member_type)
         if not status:
             continue
         seen = True
-        if status == "date":
-            found.append((code, date))
+        if not dates:
+            continue
+        if years:
+            latest = datetime.strptime(dates[0], "%m/%d/%Y").date()
+            try:
+                cutoff = latest.replace(year=latest.year - years)
+            except ValueError:  # 29 February
+                cutoff = latest.replace(year=latest.year - years, day=28)
+            dates = [
+                date for date in dates
+                if datetime.strptime(date, "%m/%d/%Y").date() >= cutoff
+            ]
+        parts.append(f"{code} {', '.join(dates)}")
     if not seen:
         return ""
-    if not found:
-        return empty_label
-    if len({date for _code, date in found}) == 1:
-        return "Last DOS " + found[0][1]
-    return ", ".join("Last DOS %s %s" % (code, date) for code, date in found)
+    return "DOS " + ", ".join(parts) if parts else empty_label
 
 
 def _dd_ins_member_type(text):
@@ -6017,7 +6110,8 @@ def _dd_ins_period_row_amount(text, row_kind, column="amount"):
     """
     compact = re.sub(r"\s+", " ", str(text or ""))
     kind = r"\s+".join(re.escape(part) for part in row_kind.split())
-    prefix = rf"\b(?:Calendar|Calender|Fiscal|Benefit|Contract|Plan)\s+{kind}\b"
+    # "Carryover" rows: plans whose accumulation period runs over two years.
+    prefix = rf"\b(?:Calendar|Calender|Fiscal|Carryover|Benefit|Contract|Plan)\s+{kind}\b"
     match = re.search(
         rf"{prefix}[^$]{{0,200}}?({_MONEY_AMOUNT})\s+({_MONEY_AMOUNT})\s+({_MONEY_AMOUNT})",
         compact,
@@ -6062,7 +6156,7 @@ def _dd_ins_individual_deductible(text, column="amount"):
 
 
 _DD_INS_TYPE_ROW_RE = re.compile(
-    r"^(?:Calendar|Calender|Fiscal|Lifetime|Benefit|Contract|Plan)\s+"
+    r"^(?:Calendar|Calender|Fiscal|Carryover|Lifetime|Benefit|Contract|Plan)\s+"
     r"(?:Individual|Family)\s+(?:Deductible|Maximum)\b",
     re.IGNORECASE,
 )
@@ -7593,9 +7687,18 @@ def _dd_ins_plan_fields(text, pages):
     family_remaining = _dd_ins_period_row_amount(text, "Family Deductible", "remaining")
     if family_remaining:
         found["family_deductible_met"] = family_remaining
-    deductible_applies = _dd_ins_treatment_types(
-        pages, "Calendar Family Deductible"
-    ) or _dd_ins_treatment_types(pages, "Fiscal Family Deductible")
+    # Family Deductible row first; a plan with only an Individual
+    # Deductible row lists the treatment types there.
+    deductible_applies = next(
+        (
+            types
+            for who in ("Family", "Individual")
+            for period in ("Calendar", "Fiscal", "Carryover")
+            for types in [_dd_ins_treatment_types(pages, f"{period} {who} Deductible")]
+            if types
+        ),
+        "",
+    )
     if deductible_applies:
         found["deductible_applies_to"] = deductible_applies
     # Yes when Preventive is a Treatment type of the Calendar Individual
@@ -7750,9 +7853,14 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     if fluoride_age:
         found["age_limit_fluoride"] = fluoride_age
     sealants = _dd_ins_procedure_percent(text, "D1351")
+    sealants_limit = _dd_ins_procedure_limitation(layout_pages, "D1351", member_type)
+    # Printed with no percentage ("This procedure code could not be
+    # recognized."): "-" with its Comments, as for D7953.
+    if not sealants and _dd_ins_has_code(text, "D1351"):
+        sealants = "-"
+        sealants_limit = sealants_limit or _dd_ins_procedure_comments(layout_pages, "D1351")
     if sealants:
         found["sealants_d1351"] = sealants
-    sealants_limit = _dd_ins_procedure_limitation(layout_pages, "D1351", member_type)
     if sealants_limit:
         found["sealants_limitations"] = sealants_limit
     # Tooth code is only in the D1351 pop-up, a screenshot over the page.
@@ -7775,7 +7883,7 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
         found["posterior_composite_d2391_limitations"] = composite_limit
     # Left blank when the PDF has no D2391 block (only listed in the tabs).
     if composite or _dd_ins_has_code(text, "D2391"):
-        found["downgrades_posterior_composites"] = "Yes" if composite else "No"
+        found["downgrades_posterior_composites"] = _dd_ins_downgrade_answer(text, "D2391")
     # The text layer prints D2740 as "02740".
     crown = _dd_ins_procedure_percent(text, "D2740")
     if crown:
@@ -7836,11 +7944,16 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     srp_limit = _dd_ins_procedure_limitation(layout_pages, "D4341", member_type)
     if srp_limit:
         found["srp_d4341_limitations"] = srp_limit
-    # D4381 Arestin: both cells say "Covered" when D4341 has a percentage.
-    # Arestin and quads are left blank when the PDF has no D4341 block.
+    # D4381 Arestin, both cells: from the D4381 block when it is printed
+    # ("Covered" with a percentage, else "Not Covered"); otherwise from D4341.
+    # Arestin and quads are left blank when neither block is printed.
     has_d4341 = bool(srp or srp_limit) or _dd_ins_has_code(text, "D4341")
-    if has_d4341:
+    arestin = ""
+    if _dd_ins_procedure_percent(text, "D4381") or _dd_ins_has_code(text, "D4381"):
+        arestin = _dd_ins_covered_answer(text, "D4381")
+    elif has_d4341:
         arestin = "Covered" if srp else "Not Covered"
+    if arestin:
         found["arestin_d4381"] = arestin
         found["arestin_d4381_limitations"] = arestin
     if has_d4341:
@@ -7884,13 +7997,17 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     sedation_limit = _dd_ins_procedure_limitation(layout_pages, "D9223", member_type)
     if sedation_limit:
         found["sedation_d9223_limitations"] = sedation_limit
-    # Nitrous: the portal prints a "Description | Comments" table with no
-    # percentage. The Comments column goes in the Limitations cell, and a
-    # missing percentage is written as "-".
+    # Nitrous: some plans print a "Description | Comments" table with no
+    # percentage, others the usual Limitation column. Limitation first, then
+    # Comments; a missing percentage is written as "-".
     found["nitrous_d9230"] = _dd_ins_procedure_percent(text, "D9230") or "-"
-    nitrous_comments = _dd_ins_fix_codes(
-        _dd_ins_procedure_column(layout_pages, "D9230", "comments", "", member_type)
-    ) or _dd_ins_procedure_comments(layout_pages, "D9230")
+    nitrous_comments = (
+        _dd_ins_procedure_limitation(layout_pages, "D9230", member_type)
+        or _dd_ins_fix_codes(
+            _dd_ins_procedure_column(layout_pages, "D9230", "comments", "", member_type)
+        )
+        or _dd_ins_procedure_comments(layout_pages, "D9230")
+    )
     if nitrous_comments:
         found["nitrous_d9230_limitations"] = nitrous_comments
     # The text layer prints D9944 as "09944".
@@ -7925,11 +8042,17 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
         ("fluoride", ("D1206", "D1208"), "No History"),
         ("pano_fmx", ("D0210",), "No History"),
     ):
-        history = _dd_ins_service_history(layout_pages, codes, empty_label, member_type)
+        # Last two years of dates; Pano/FMX keeps every date.
+        history = _dd_ins_service_history(
+            layout_pages,
+            codes,
+            empty_label,
+            member_type,
+            years=None if key == "pano_fmx" else 2,
+        )
         if history:
             found[key] = history
-    # Ortho Deductible: the line printed under the D8080 percentage.
-    ortho_deductible = _dd_ins_procedure_subtext(text, "D8080")
+    ortho_deductible = _dd_ins_ortho_deductible(text, layout_pages)
     if ortho_deductible:
         found["ortho_deductible"] = ortho_deductible
     # Ortho lifetime maximum: Maximums row with Treatment type Orthodontics.
@@ -7950,7 +8073,10 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     found["bone_graft_d7953"] = _dd_ins_procedure_percent(text, "D7953") or "-"
     # Percentage and Limitations columns (not the single "note" cell).
     found["bone_graft_d7953_source"] = "columns"
-    graft_comments = _dd_ins_procedure_comments(layout_pages, "D7953")
+    # Limitation column when printed, else the Comments line.
+    graft_comments = _dd_ins_procedure_limitation(
+        layout_pages, "D7953", member_type
+    ) or _dd_ins_procedure_comments(layout_pages, "D7953")
     if graft_comments:
         found["bone_graft_d7953_limitations"] = graft_comments
     return text, found

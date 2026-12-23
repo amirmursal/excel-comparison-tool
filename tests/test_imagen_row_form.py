@@ -1,3 +1,4 @@
+import datetime
 import io
 import os
 import sys
@@ -4606,12 +4607,20 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
     def test_dd_ins_quads_allowed_from_d4341_limitation(self):
         quads = imagen_row_form._dd_ins_quads_allowed
         self.assertEqual(
-            quads("Requires charting. Limited to 2 quads per day. Limitations apply"),
-            "Limited to 2 quads per day.",
+            quads("Limited to 2 quads per day. Limitations apply"),
+            "Limited to 2 quads per day",
         )
         self.assertEqual(
-            quads("Benefit is limited to once per quadrant within a 24 month period."),
-            "No Limit",
+            quads(
+                "Benefit is limited to once per quadrant within a 24 month period. "
+                "Requires radiographs and periodontal charting. Frequency may be "
+                "affected by other periodontic services. Limitations apply"
+            ),
+            "No Limit - Requires radiographs and periodontal charting",
+        )
+        self.assertEqual(
+            quads("Requires charting. Limited to 2 quads per day."),
+            "Limited to 2 quads per day - Requires charting",
         )
         self.assertEqual(quads("No Limitation"), "No Limit")
         self.assertEqual(quads(""), "No Limit")
@@ -4719,11 +4728,11 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
     def test_dd_ins_crowns_downgrade_falls_back_to_d2751(self):
         downgrade = imagen_row_form._dd_ins_crowns_downgrade
         # D2740 present wins, even without a percentage.
-        self.assertEqual(downgrade("02740 Not covered\n02751 50%\n"), "Not Covered")
-        self.assertEqual(downgrade("02740 50%\n"), "Covered")
+        self.assertEqual(downgrade("02740 Not covered\n02751 50%\n"), "Downgrade")
+        self.assertEqual(downgrade("02740 50%\n"), "No Downgrade")
         # No D2740: D2751 decides.
-        self.assertEqual(downgrade("02751 50%\n"), "Covered")
-        self.assertEqual(downgrade("02751 Not covered\n"), "Not Covered")
+        self.assertEqual(downgrade("02751 50%\n"), "No Downgrade")
+        self.assertEqual(downgrade("02751 Not covered\n"), "Downgrade")
         # Neither code in the PDF: left blank.
         self.assertEqual(downgrade(""), "")
 
@@ -5082,16 +5091,25 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             "_dd_ins_procedure_column",
             lambda pages, code, header, next_header, member_type="": columns.get(code, ""),
         ):
-            history = imagen_row_form._dd_ins_service_history
+            def history(codes, years=2):
+                return imagen_row_form._dd_ins_service_history(
+                    [], codes, "No History", years=years
+                )
+
+            # Each code keeps the dates within two years of its own latest
+            # date, newest first; "DOS " once at the start.
             self.assertEqual(
-                history([], ("D0120", "D0140", "D0150"), "No History"),
-                "Last DOS D0120 06/09/2026, Last DOS D0150 11/10/2016",
+                history(("D0120", "D0140", "D0150")),
+                "DOS D0120 06/09/2026, 12/05/2025, 12/13/2024, D0150 11/10/2016",
             )
+            self.assertEqual(history(("D1110", "D1120")), "DOS D1110 06/09/2026, 12/05/2025")
+            self.assertEqual(history(("D1206", "D1208")), "No History")
+            self.assertEqual(history(("D0274",)), "")
+            # years=None (Pano/FMX) keeps every date.
             self.assertEqual(
-                history([], ("D1110", "D1120"), "No History"), "Last DOS 06/09/2026"
+                history(("D0120",), years=None),
+                "DOS D0120 06/09/2026, 12/05/2025, 12/13/2024",
             )
-            self.assertEqual(history([], ("D1206", "D1208"), "No History"), "No History")
-            self.assertEqual(history([], ("D0274",), "No History"), "")
 
     def test_dd_ins_procedure_subtext_under_percentage(self):
         text = (
@@ -7702,6 +7720,99 @@ class DdInsUnrecognizedCodeTest(unittest.TestCase):
             imagen_row_form._dd_ins_procedure_comments([page1, page2], "D9944"),
             "This procedure code could not be recognized.",
         )
+
+
+
+class DdInsOrthoDeductibleTest(unittest.TestCase):
+    @staticmethod
+    def _table(rows):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 6 * len(text), "top": top, "bottom": top + 7}
+
+        words = [
+            word("Type", 40, 100), word("Treatment", 200, 100), word("type", 250, 100),
+            word("Network", 380, 100), word("Amount", 540, 100),
+            word("Used", 600, 100), word("Remaining", 650, 100),
+        ]
+        top = 120
+        for type_name, treatments in rows:
+            for i, part in enumerate(type_name.split()):
+                words.append(word(part, 40 + 40 * i, top))
+            for treatment in treatments:
+                words.append(word(treatment, 200, top))
+                top += 14
+            top += 6
+        return [words]
+
+    def test_deductible_listing_orthodontics(self):
+        pages = self._table([("Carryover Individual Deductible", ["Diagnostic", "Orthodontics"])])
+        text = "Deductibles\nCarryover Individual Deductible Diagnostic PPO $50.00 $50.00 $0.00\n"
+        self.assertEqual(
+            imagen_row_form._dd_ins_ortho_deductible(text, pages), "Ded Apply to Ortho"
+        )
+
+    def test_no_deductible_for_ortho(self):
+        pages = self._table([("Calendar Individual Deductible", ["Diagnostic", "Periodontics"])])
+        text = "Deductibles\nCalendar Individual Deductible Diagnostic PPO $50.00 $0.00 $50.00\n"
+        self.assertEqual(
+            imagen_row_form._dd_ins_ortho_deductible(text, pages), "No Ded for Ortho"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_ortho_deductible("", pages), "")
+
+    def test_lifetime_ortho_deductible_amount(self):
+        pages = self._table([
+            ("Calendar Individual Deductible", ["Diagnostic"]),
+            ("Lifetime Individual Deductible", ["Orthodontics"]),
+        ])
+        text = (
+            "Deductibles\nCalendar Individual Deductible Diagnostic PPO $50.00 $0.00 $50.00\n"
+            "Lifetime Individual Deductible Orthodontics PPO $100.00 $0.00 $100.00\n"
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_ortho_deductible(text, pages),
+            "Ded Apply to Ortho - Lifetime $100.00",
+        )
+
+
+    def test_carryover_individual_deductible(self):
+        text = (
+            "Deductibles\nType Treatment type Network Amount Used Remaining\n"
+            "Carryover Individual Deductible Diagnostic Delta Dental PPO Dentist "
+            "$50.00 $50.00 $0.00\n"
+        )
+        self.assertEqual(imagen_row_form._dd_ins_individual_deductible(text), "$50.00")
+        self.assertEqual(
+            imagen_row_form._dd_ins_individual_deductible(text, "remaining"), "$0.00"
+        )
+        pages = self._table([("Carryover Individual Deductible", ["Diagnostic", "Orthodontics"])])
+        self.assertEqual(
+            imagen_row_form._dd_ins_plan_fields(text, pages)["deductible_applies_to"],
+            "Diagnostic, Orthodontics",
+        )
+
+class DdInsArestinFromD4381Test(unittest.TestCase):
+    def _extract(self, text):
+        with mock.patch.object(
+            imagen_row_form, "_read_pdf_text_and_words", return_value=(text, [], [[]])
+        ), mock.patch.object(
+            imagen_row_form, "_ocr_image_only_pages_words", return_value=("", {})
+        ):
+            return imagen_row_form.extract_dd_ins_fields_from_pdf_bytes(b"")[1]
+
+    def test_unrecognized_d4381_is_not_covered_even_when_d4341_is(self):
+        found = self._extract(
+            "D4341 75%\nD4381\nComments\nThis procedure code could not be recognized.\n"
+        )
+        self.assertEqual(found["arestin_d4381"], "Not Covered")
+        self.assertEqual(found["arestin_d4381_limitations"], "Not Covered")
+
+    def test_d4341_used_when_d4381_not_printed(self):
+        found = self._extract("D4341 75%\n")
+        self.assertEqual(found["arestin_d4381"], "Covered")
+
+    def test_unrecognized_d1351_sealants_dash(self):
+        found = self._extract("D1351\nComments\nThis procedure code could not be recognized.\n")
+        self.assertEqual(found["sealants_d1351"], "-")
 
 
 if __name__ == "__main__":
