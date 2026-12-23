@@ -406,6 +406,8 @@ def pdf_source_from_form(form):
         PDF_SOURCE_DD_TOOLKIT,
     }:
         return key
+    if mapped_pdf_source(key):
+        return key
     return ""
 
 
@@ -5339,9 +5341,19 @@ def _dd_ins_covered_answer(text, code):
 
 
 def _dd_ins_has_code(text, code):
-    """True when a Benefits search line starts with the code."""
+    """True when a Benefits search block line starts with the code.
+
+    The code tab list ("D8080 D8090 D910 D9223 D9230 D9310") is not a block:
+    lines with three or more code-like tokens are skipped.
+    """
     code_re = _dd_ins_code_token_re(code)
-    return any(code_re.match(line) for line in str(text or "").splitlines())
+    for line in str(text or "").splitlines():
+        if not code_re.match(line):
+            continue
+        if len(re.findall(r"(?<![0-9A-Za-z])[D0O][0-9O]{3,4}(?![0-9A-Za-z])", line)) >= 3:
+            continue
+        return True
+    return False
 
 
 def _dd_ins_quads_allowed(limitation):
@@ -5460,10 +5472,12 @@ def _dd_ins_procedure_comments(page_word_lists, code):
         This procedure code could not be recognized.
 
     gives "This procedure code could not be recognized.". Reading stops at
-    the next procedure code, a column header, or the page footer.
+    the next procedure code, a column header, or the page footer. A code at
+    the bottom of a page can have its Comments at the top of the next page;
+    the print footer/header rows between them are skipped.
     """
     code_re = _dd_ins_code_token_re(code)
-    for words in page_word_lists or []:
+    for words in _metlife_with_next_page(page_word_lists):
         rows = [
             sorted(row, key=lambda w: float(w.get("x0", 0)))
             for row in _cluster_word_rows(words)
@@ -5479,10 +5493,19 @@ def _dd_ins_procedure_comments(page_word_lists, code):
                     for w in later
                     if not re.fullmatch(r"F\d{1,3}\.?", str(w.get("text") or ""))
                 )
+                if parts is None and _DD_INS_PRINT_ROW_RE.match(row_text):
+                    continue
                 if (
                     _DD_INS_ANY_CODE_RE.match(first)
                     or re.match(r"description\b|contract\s+benefit", row_text, re.IGNORECASE)
                     or _DD_INS_PRINT_ROW_RE.match(row_text)
+                    # Footnote under the last block: "1" / "Amount does not
+                    # apply to deductible" / "This information is based ...".
+                    or re.match(
+                        r"\d{1,2}$|amount\s+does\s+not\s+apply|this\s+information\s+is\s+based",
+                        row_text.strip(),
+                        re.IGNORECASE,
+                    )
                 ):
                     break
                 if parts is None:
@@ -7872,14 +7895,23 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
         found["nitrous_d9230_limitations"] = nitrous_comments
     # The text layer prints D9944 as "09944".
     nightguard = _dd_ins_procedure_percent(text, "D9944")
+    nightguard_limit = _dd_ins_procedure_limitation(layout_pages, "D9944", member_type)
+    # A printed block with no percentage ("This procedure code could not be
+    # recognized.") is written as "-" with its Comments, as for D7953.
+    if not nightguard and _dd_ins_has_code(text, "D9944"):
+        nightguard = "-"
+        nightguard_limit = nightguard_limit or _dd_ins_procedure_comments(
+            layout_pages, "D9944"
+        )
     if nightguard:
         found["nightguard_d9944"] = nightguard
-    nightguard_limit = _dd_ins_procedure_limitation(layout_pages, "D9944", member_type)
     if nightguard_limit:
         found["nightguard_d9944_limitations"] = nightguard_limit
     # Orthodontics: D8080 (comprehensive ortho, adolescent) percentage and
     # its Age limits column ("None" -> "No Age Limit").
     ortho = _dd_ins_procedure_percent(text, "D8080")
+    if not ortho and _dd_ins_has_code(text, "D8080"):
+        ortho = "-"
     if ortho:
         found["orthodontics_coverage"] = ortho
     ortho_age = _dd_ins_procedure_age_limit(layout_pages, "D8080", member_type)
@@ -7924,6 +7956,581 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     return text, found
 
 
+# ---------------------------------------------------------------------------
+# Mapped PDF sources: carriers read from a JSON mapping file instead of
+# hand-written readers. Fields are keyed by the F-numbers of the Imagen BV
+# form mapping doc (F1 Group Name ... F99 Insurance Company/Phone #). Each
+# field has a rule; see _MAPPED_RULES for the rule types. Files live in
+# imagen_mappings/<source>.json and are loaded at import.
+# ---------------------------------------------------------------------------
+
+# F-number -> form field key, from "Imagen New BV Form" (same numbering in
+# the DD INS and DD ToolKit mapping docs). F98 Subscriber ID replaces the
+# link's (PMS) Subscriber ID, as DD INS / DD ToolKit do.
+IMAGEN_F_FIELD_KEYS = {
+    1: "group_name",
+    2: "group_number",
+    3: "effective_date_of_plan",
+    4: "provider_network_status",
+    5: "calendar_or_fiscal_year",
+    6: "annual_max_amount",
+    7: "annual_max_remaining",
+    8: "individual_deductible",
+    9: "individual_deductible_met",
+    10: "family_deductible",
+    11: "family_deductible_met",
+    12: "deductible_applies_to",
+    13: "preventative_subject_to_annual_max",
+    14: "preventative",
+    15: "basic",
+    16: "major",
+    17: "endo",
+    18: "perio",
+    19: "oral_surgery",
+    20: "missing_tooth_clause",
+    21: "waiting_periods",
+    22: "coordination_of_benefits",
+    23: "periodic_exams",
+    24: "periodic_exams_limitations",
+    25: "limited_exams",
+    26: "limited_exams_limitations",
+    27: "fmx_pano_frequency",
+    28: "fmx_pano_frequency_limitations",
+    29: "fmx_pano_shared_freq",
+    30: "pas_d0220",
+    31: "pas_d0220_limitations",
+    32: "bitewings_d0274",
+    33: "bitewings_d0274_limitations",
+    34: "prophy_coverage",
+    35: "prophy_limitations",
+    36: "fluoride_d1206",
+    37: "fluoride_d1206_limitations",
+    38: "age_limit_fluoride",
+    39: "sealants_d1351",
+    40: "sealants_limitations",
+    41: "age_limit_sealants",
+    42: "perm_molars_only",
+    43: "posterior_composite_d2391",
+    44: "posterior_composite_d2391_limitations",
+    45: "downgrades_posterior_composites",
+    46: "endo_d3310",
+    47: "endo_d3310_limitations",
+    48: "simple_extraction_d7140",
+    49: "simple_extraction_d7140_limitations",
+    50: "surgical_extraction_d7210",
+    51: "surgical_extraction_d7210_limitations",
+    52: "bone_graft_d7953",
+    53: "bone_graft_d7953_limitations",
+    54: "perio_maint",
+    55: "perio_maint_limitations",
+    56: "frequency_d4910_d1110",
+    57: "srp_d4341",
+    58: "srp_d4341_limitations",
+    59: "quads_allowed_one_day",
+    60: "arestin_d4381",
+    61: "arestin_d4381_limitations",
+    62: "fmd_d4355",
+    63: "fmd_d4355_limitations",
+    64: "crown_d2740",
+    65: "crown_d2740_limitations",
+    66: "crowns_downgrade",
+    67: "buildup_d2950",
+    68: "buildup_d2950_limitations",
+    69: "paid_at_prep_or_seat",
+    70: "denture_d5110",
+    71: "denture_d5110_limitations",
+    72: "implant_d6010",
+    73: "implant_d6010_limitations",
+    74: "abutment_d6057",
+    75: "abutment_d6057_limitations",
+    76: "implant_crown_d6058",
+    77: "implant_crown_d6058_limitations",
+    78: "palliative_d9110",
+    79: "palliative_d9110_limitations",
+    80: "sedation_d9223",
+    81: "sedation_d9223_limitations",
+    82: "nitrous_d9230",
+    83: "nitrous_d9230_limitations",
+    84: "nightguard_d9944",
+    85: "nightguard_d9944_limitations",
+    86: "orthodontics_coverage",
+    87: "ortho_age_limits",
+    88: "ortho_lifetime_max",
+    89: "ortho_ltm_remaining",
+    90: "ortho_deductible",
+    91: "exam",
+    92: "prophy",
+    93: "bitewings",
+    94: "fluoride",
+    95: "pano_fmx",
+    96: "insurance_mailing_address",
+    97: "payer_id",
+    98: "_override_pms_subscriber_id",
+    99: "insurance_company_phone",
+}
+
+IMAGEN_MAPPINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "imagen_mappings")
+
+
+def _mapped_field_number(name):
+    """"F23" / "f23" / 23 -> 23; None for anything else."""
+    match = re.fullmatch(r"\s*[Ff]?(\d{1,3})\s*", str(name))
+    return int(match.group(1)) if match else None
+
+
+def load_carrier_mappings(directory=None):
+    """{source: mapping} from imagen_mappings/*.json (drafts are skipped).
+
+    A file looks like:
+        {"source": "dd_il", "label": "DD IL", "payer": "DD IL",
+         "ev_skip": ["plan_id"], "fields": {"F1": {"type": "label", ...}}}
+    """
+    import json
+
+    directory = directory or IMAGEN_MAPPINGS_DIR
+    mappings = {}
+    if not os.path.isdir(directory):
+        return mappings
+    for name in sorted(os.listdir(directory)):
+        if not name.endswith(".json") or name.endswith(".draft.json"):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                mapping = json.load(handle)
+        except (OSError, ValueError) as error:
+            logger.warning("Skipping mapping file %s: %s", name, error)
+            continue
+        source = str(mapping.get("source") or "").strip().lower()
+        if not source:
+            logger.warning("Skipping mapping file %s: no \"source\"", name)
+            continue
+        unknown = [
+            field for field in (mapping.get("fields") or {})
+            if _mapped_field_number(field) not in IMAGEN_F_FIELD_KEYS
+        ]
+        if unknown:
+            logger.warning("Mapping %s: unknown fields %s", name, ", ".join(unknown))
+        mappings[source] = mapping
+    return mappings
+
+
+class _MappedDocument:
+    """Text, per-page words and lines of one uploaded PDF, for mapping rules."""
+
+    def __init__(self, pdf_bytes, ocr=True):
+        self.pdf_bytes = pdf_bytes
+        text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
+        self.pages = list(page_word_lists)
+        if ocr:
+            ocr_text, ocr_pages = _ocr_image_only_pages_words(
+                pdf_bytes, page_word_lists, _DD_TOOLKIT_OCR_MAX_PAGES,
+                config="--psm 6", max_text_words=5,
+                preprocess=_ocr_without_table_lines,
+            )
+            self.pages = [ocr_pages.get(i, words) for i, words in enumerate(page_word_lists)]
+            if ocr_text:
+                text = ocr_text + "\n" + text
+        self.text = text
+        self.lines = [line.strip() for line in text.splitlines()]
+
+    @classmethod
+    def from_text(cls, text, pages=None):
+        """A document from plain text (and optional page words), for tests."""
+        doc = cls.__new__(cls)
+        doc.pdf_bytes = b""
+        doc.pages = list(pages or [])
+        doc.text = text
+        doc.lines = [line.strip() for line in text.splitlines()]
+        return doc
+
+    def lines_after(self, anchor):
+        """Lines after the first line matching anchor (all lines if None)."""
+        if not anchor:
+            return self.lines
+        anchor_re = re.compile(anchor, re.IGNORECASE)
+        for index, line in enumerate(self.lines):
+            if anchor_re.search(line):
+                return self.lines[index + 1:]
+        return []
+
+
+_MAPPED_PICK_PATTERNS = {
+    "percent": r"\b\d{1,3}\s*%",
+    "money": r"\$\s*[\d,]+(?:\.\d+)?",
+    "yes_no": r"\b(?:Yes|No)\b",
+    "date": r"\b\d{1,2}/\d{1,2}/\d{2,4}\b",
+    "na": r"\bN\s*/\s*A\b",
+}
+
+
+def _mapped_rule_label(doc, rule, values):
+    """"Label: value" line; value is the rest of the line."""
+    label = re.escape(str(rule["label"])).replace(r"\ ", r"\s+")
+    pattern = re.compile(rf"^{label}\s*:?[ \t]*(.*)$", re.IGNORECASE)
+    hits = [m.group(1).strip() for line in doc.lines_after(rule.get("after")) for m in [pattern.match(line)] if m]
+    index = int(rule.get("occurrence", 1)) - 1
+    return hits[index] if 0 <= index < len(hits) else ""
+
+
+def _mapped_template(template, groups, value=""):
+    """"{1} - {2}" / "{value}" filled from regex groups."""
+    def fill(match):
+        name = match.group(1)
+        if name == "value":
+            return value
+        index = int(name)
+        return (groups[index - 1] or "") if 0 < index <= len(groups) else ""
+
+    return re.sub(r"\{(value|\d+)\}", fill, str(template))
+
+
+def _mapped_rule_regex(doc, rule, values):
+    """Regex over the text after "after"; group / template picks the value."""
+    text = "\n".join(doc.lines_after(rule.get("after")))
+    match = re.search(rule["pattern"], text, re.IGNORECASE | re.MULTILINE)
+    if not match:
+        return ""
+    if rule.get("template"):
+        return _mapped_template(rule["template"], match.groups()).strip()
+    group = int(rule.get("group", 1 if match.groups() else 0))
+    return (match.group(group) or "").strip()
+
+
+def _mapped_row_tokens(line, pick):
+    pattern = _MAPPED_PICK_PATTERNS.get(pick, pick)
+    return [m.group(0).strip() for m in re.finditer(pattern, line, re.IGNORECASE)]
+
+
+def _mapped_rule_table_row(doc, rule, values):
+    """Token on a text row: the row starts with "row" (regex), tokens of
+    type "pick" (percent / money / yes_no / date / na / a regex) are
+    counted left to right, "index" picks one (negative counts from the
+    end). "occurrence" picks the Nth matching row after "after".
+    """
+    row_re = re.compile(rf"^(?:{rule['row']})", re.IGNORECASE)
+    rows = [line for line in doc.lines_after(rule.get("after")) if row_re.match(line)]
+    occurrence = int(rule.get("occurrence", 1)) - 1
+    if not 0 <= occurrence < len(rows):
+        return ""
+    tokens = _mapped_row_tokens(rows[occurrence], rule.get("pick", "percent"))
+    index = int(rule.get("index", 0))
+    try:
+        return tokens[index]
+    except IndexError:
+        return ""
+
+
+def _mapped_rule_table_rows_where(doc, rule, values):
+    """Names of the rows (between "after" and "before") whose picked token
+    equals "equals", joined with ", ". The name is the text before the
+    first token of type "name_until" (percent by default), cut at " - ".
+    """
+    lines = doc.lines_after(rule.get("after"))
+    before = rule.get("before")
+    names = []
+    for line in lines:
+        if before and re.search(before, line, re.IGNORECASE):
+            break
+        tokens = _mapped_row_tokens(line, rule.get("pick", "yes_no"))
+        index = int(rule.get("index", 0))
+        try:
+            token = tokens[index]
+        except IndexError:
+            continue
+        if token.lower() != str(rule.get("equals", "")).lower():
+            continue
+        cut = re.search(_MAPPED_PICK_PATTERNS.get(rule.get("name_until", "percent")), line)
+        name = (line[: cut.start()] if cut else line).split(" - ")[0].strip(" ,")
+        if name:
+            names.append(name)
+    return ", ".join(names)
+
+
+def _mapped_column_records(doc, columns):
+    """Records of every table whose header row reads the given column names.
+
+    Each word goes to the column whose heading centre is nearest. A record
+    starts on a row with a word in the second column; rows with
+    nothing there continue it (wrapped cells). Each record is
+    {column name: text}.
+    """
+    records = []
+    names = [str(name) for name in columns]
+    name_tokens = [name.lower().split() for name in names]
+    for words in doc.pages:
+        rows = [sorted(row, key=lambda w: float(w["x0"])) for row in _cluster_word_rows(words)]
+        centers = None
+        for row in rows:
+            tokens = [str(w["text"]).lower() for w in row]
+            joined = " ".join(tokens)
+            if centers is None:
+                # Header row: every column name, in order. Cells are centred
+                # under their heading, so a column is located by the centre
+                # of its heading words.
+                found_centers = []
+                position = 0
+                for parts in name_tokens:
+                    while position < len(tokens) and tokens[position:position + len(parts)] != parts:
+                        position += 1
+                    if position >= len(tokens):
+                        break
+                    first, last = row[position], row[position + len(parts) - 1]
+                    found_centers.append((float(first["x0"]) + float(last["x1"])) / 2)
+                    position += len(parts)
+                if len(found_centers) == len(names):
+                    centers = found_centers
+                continue
+            if re.search(r"\bPage\s+\d+\s+of\s+\d+\b", joined, re.IGNORECASE):
+                centers = None
+                continue
+            cells = [[] for _ in names]
+            for word in row:
+                middle = (float(word["x0"]) + float(word["x1"])) / 2
+                column = min(range(len(centers)), key=lambda i: abs(centers[i] - middle))
+                cells[column].append(str(word["text"]))
+            if len(names) > 1 and cells[1]:
+                records.append([list(cell) for cell in cells])
+            elif records:
+                for i, cell in enumerate(cells):
+                    records[-1][i].extend(cell)
+    return [
+        {name: " ".join(cell).strip() for name, cell in zip(names, record)}
+        for record in records
+    ]
+
+
+def _mapped_rule_column(doc, rule, values):
+    """Cell of a header table: the record whose first column starts with
+    "row" (regex), value of column "column". "columns" lists the header
+    names left to right, e.g. ["Procedure", "Frequency", "Age Limit",
+    "Next Available"].
+    """
+    columns = rule["columns"]
+    row_re = re.compile(rf"^(?:{rule['row']})", re.IGNORECASE)
+    for record in _mapped_column_records(doc, columns):
+        if row_re.match(record[columns[0]]):
+            return record.get(rule["column"], "")
+    return ""
+
+
+def _mapped_code_line_index(lines, code):
+    """Index of the line starting with the procedure code, or None."""
+    code_re = re.compile(rf"^\s*(?:[\[\]|IJ]\s*)?{re.escape(code)}\b", re.IGNORECASE)
+    for index, line in enumerate(lines):
+        if code_re.match(line):
+            return index
+    return None
+
+
+def _mapped_code_value(lines, code, strategy):
+    index = _mapped_code_line_index(lines, code)
+    if index is None:
+        return None
+    if strategy == "same_line":
+        rest = lines[index]
+        percent = re.search(r"\b(\d{1,3})\s*%", rest)
+        if percent:
+            return f"{int(percent.group(1))}%"
+        if re.search(r"\bnot\s+covered\b", rest, re.IGNORECASE):
+            return "Not Covered"
+        return ""
+    # class_header: the code is listed under a class row "80% No N/A N/A"
+    # (percent then the Deductible Waived Yes/No). A wrapped class name
+    # puts it at the end of a line: "Pros, and Services 50% No N/A N/A".
+    for line in reversed(lines[:index]):
+        header = re.search(r"\b(\d{1,3})\s*%\s+(?:Yes|No)\b", line, re.IGNORECASE)
+        if header:
+            return f"{int(header.group(1))}%"
+    return ""
+
+
+def _mapped_rule_code_percent(doc, rule, values):
+    """Percentage of procedure code(s). strategy "same_line" reads the code
+    row ("D2740 Crown 50% N/A"); "class_header" reads the benefit-class row
+    above the code list ("80% No N/A N/A" then "D7210 EXTRACTION ...").
+    A code that is not printed gives "not_found" (e.g. "Not Covered").
+    Several codes with one value give it once; different values give
+    "D1110-100%, D1120-80%".
+    """
+    codes = rule.get("codes") or [rule["code"]]
+    lines = doc.lines_after(rule.get("after"))
+    strategy = rule.get("strategy", "class_header")
+    results = []
+    for code in codes:
+        value = _mapped_code_value(lines, code, strategy)
+        if value is None:
+            value = rule.get("not_found", "")
+        results.append((code, value))
+    distinct = {value for _code, value in results if value}
+    if len(distinct) <= 1:
+        return next(iter(distinct), "")
+    return ", ".join(f"{code}-{value}" for code, value in results if value)
+
+
+def _mapped_rule_highlighted(doc, rule, values):
+    """Which of "options" is printed in a colour (the selected tab)."""
+    import pdfplumber
+
+    options = [str(option) for option in rule["options"]]
+    first_words = {option.split()[0].lower() for option in options}
+    pages = [
+        index for index, words in enumerate(doc.pages)
+        if any(str(w.get("text", "")).lower() in first_words for w in words)
+    ]
+    try:
+        with pdfplumber.open(io.BytesIO(doc.pdf_bytes)) as pdf:
+            for index in pages:
+                words = pdf.pages[index].extract_words(extra_attrs=["non_stroking_color"])
+                for row in _cluster_word_rows(words):
+                    row = sorted(row, key=lambda w: float(w["x0"]))
+                    text = " ".join(str(w["text"]) for w in row)
+                    if not all(option.lower() in text.lower() for option in options):
+                        continue
+                    for option in options:
+                        size = len(option.split())
+                        for start in range(len(row) - size + 1):
+                            chunk = row[start:start + size]
+                            if " ".join(str(w["text"]) for w in chunk).lower() != option.lower():
+                                continue
+                            colour = chunk[0].get("non_stroking_color")
+                            if colour and any(float(c) > 0.05 for c in colour) and len(set(colour)) > 1:
+                                return option
+    except Exception:
+        logger.exception("Mapped highlighted rule failed")
+    return ""
+
+
+def _mapped_rule_fixed(doc, rule, values):
+    return str(rule.get("value", ""))
+
+
+def _mapped_rule_switch(doc, rule, values):
+    """Value from another field: "cases" maps its value to this field's
+    value; "else" is used otherwise. {"field": "F50", "cases":
+    {"Not Covered": "Not Covered"}, "else": "No info on web"}.
+    """
+    number = _mapped_field_number(rule["field"])
+    other = str(values.get(IMAGEN_F_FIELD_KEYS.get(number, ""), "") or "")
+    for case, value in (rule.get("cases") or {}).items():
+        if other.strip().lower() == str(case).strip().lower():
+            return str(value)
+    if not other.strip() and "empty" in rule:
+        return str(rule["empty"])
+    return str(rule.get("else", ""))
+
+
+_MAPPED_RULES = {
+    "label": _mapped_rule_label,
+    "regex": _mapped_rule_regex,
+    "table_row": _mapped_rule_table_row,
+    "table_rows_where": _mapped_rule_table_rows_where,
+    "column": _mapped_rule_column,
+    "code_percent": _mapped_rule_code_percent,
+    "highlighted": _mapped_rule_highlighted,
+    "fixed": _mapped_rule_fixed,
+    "switch": _mapped_rule_switch,
+}
+
+
+def _mapped_money(value):
+    """"$1500.0" -> "$1500.00" (no comma, like the other sources)."""
+    number = re.search(r"[\d,]+(?:\.\d+)?", str(value or ""))
+    if not number:
+        return str(value or "")
+    try:
+        return "$%.2f" % Decimal(number.group(0).replace(",", ""))
+    except InvalidOperation:
+        return str(value or "")
+
+
+def _mapped_apply_post(value, rule):
+    """Post steps on a rule's value, in this order: extract (+ template),
+    money, map, template, found / missing, default.
+    """
+    value = str(value or "").strip()
+    if value and rule.get("extract"):
+        match = re.search(rule["extract"], value, re.IGNORECASE)
+        if match and rule.get("extract_template"):
+            value = _mapped_template(rule["extract_template"], match.groups()).strip()
+        elif match:
+            value = (match.group(1) if match.groups() else match.group(0)).strip()
+        else:
+            value = ""
+    if value and rule.get("money"):
+        value = _mapped_money(value)
+    if value and rule.get("map"):
+        lookup = {str(k).strip().lower(): v for k, v in rule["map"].items()}
+        value = str(lookup.get(value.lower(), value))
+    if value and rule.get("template"):
+        if rule.get("type") != "regex":
+            value = _mapped_template(rule["template"], (), value)
+    if value and "found" in rule:
+        value = str(rule["found"])
+    if not value and "missing" in rule:
+        value = str(rule["missing"])
+    if not value and "default" in rule:
+        value = str(rule["default"])
+    return value
+
+
+def extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping):
+    """(text, found) for a mapped source; same shape as the other readers.
+
+    Fields run in F-number order, so a "switch" can read a lower field.
+    """
+    doc = _MappedDocument(pdf_bytes, ocr=mapping.get("ocr", True))
+    found = {"_plan_notes": []}
+    fields = mapping.get("fields") or {}
+    ordered = sorted(
+        (number, rule)
+        for name, rule in fields.items()
+        for number in [_mapped_field_number(name)]
+        if number in IMAGEN_F_FIELD_KEYS and isinstance(rule, dict)
+    )
+    for number, rule in ordered:
+        key = IMAGEN_F_FIELD_KEYS[number]
+        reader = _MAPPED_RULES.get(rule.get("type"))
+        if reader is None:
+            logger.warning("Mapping %s F%d: unknown rule type %r", mapping.get("source"), number, rule.get("type"))
+            continue
+        try:
+            value = _mapped_apply_post(reader(doc, rule, found), rule)
+        except Exception:
+            logger.exception("Mapping %s F%d failed", mapping.get("source"), number)
+            continue
+        if value:
+            found[key] = value
+    return doc.text, found
+
+
+CARRIER_MAPPINGS = load_carrier_mappings()
+# Mapped sources join the PDF source dropdown and set (PMS) Payer.
+PDF_SOURCE_CHOICES = PDF_SOURCE_CHOICES + tuple(
+    (source, str(mapping.get("label") or source))
+    for source, mapping in CARRIER_MAPPINGS.items()
+    if source not in dict(PDF_SOURCE_CHOICES)
+)
+PDF_SOURCE_PAYERS.update(
+    {
+        source: str(mapping["payer"])
+        for source, mapping in CARRIER_MAPPINGS.items()
+        if mapping.get("payer")
+    }
+)
+
+
+def mapped_pdf_source(source):
+    """The mapping for a mapped source key, or None."""
+    return CARRIER_MAPPINGS.get(str(source or "").strip().lower())
+
+
+def mapped_ev_field_keys(mapping):
+    """EV required keys for a mapped source: the EV list minus "ev_skip"."""
+    skip = set(mapping.get("ev_skip") or [])
+    return tuple(key for key in EV_FORM_FIELD_KEYS if key not in skip)
+
+
 def pdf_reader_for_source(source):
     """Extractor for the selected PDF source dropdown value."""
     if source == PDF_SOURCE_METLIFE:
@@ -7932,6 +8539,9 @@ def pdf_reader_for_source(source):
         return extract_dd_ins_fields_from_pdf_bytes
     if source == PDF_SOURCE_DD_TOOLKIT:
         return extract_dd_toolkit_fields_from_pdf_bytes
+    mapping = mapped_pdf_source(source)
+    if mapping:
+        return lambda pdf_bytes: extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping)
     return extract_fields_from_pdf_bytes
 
 
@@ -8833,6 +9443,9 @@ def ev_required_field_keys(source=""):
         return DD_TOOLKIT_EV_FORM_FIELD_KEYS
     if source == PDF_SOURCE_METLIFE:
         return tuple(key for key in EV_FORM_FIELD_KEYS if key != "plan_id")
+    mapping = mapped_pdf_source(source)
+    if mapping:
+        return mapped_ev_field_keys(mapping)
     return EV_FORM_FIELD_KEYS
 
 
@@ -9496,6 +10109,8 @@ def build_output_pdf_bytes(values, variant="bv", source=""):
 
     story = [table]
     note = OUTPUT_PDF_SOURCE_NOTES.get(str(source or "").strip().lower())
+    if not note:
+        note = (mapped_pdf_source(source) or {}).get("output_note")
     if note:
         from reportlab.platypus import Spacer
 
@@ -10003,6 +10618,8 @@ PAGE_TEMPLATE = """
 
         const ddInsEvKeys = new Set({{ dd_ins_ev_field_keys | tojson }});
         const ddToolkitEvKeys = new Set({{ dd_toolkit_ev_field_keys | tojson }});
+        // Sources read from imagen_mappings/*.json: {source: EV required keys}.
+        const mappedSourceEvKeys = {{ mapped_source_ev_field_keys | tojson }};
 
         function fieldIsRequired(input, scope) {
             const source = document.getElementById('pdf_source');
@@ -10022,6 +10639,11 @@ PAGE_TEMPLATE = """
             }
             if (input && scope === 'ev' && sourceValue === 'dd_toolkit') {
                 return ddToolkitEvKeys.has(input.id);
+            }
+            if (input && Object.prototype.hasOwnProperty.call(mappedSourceEvKeys, sourceValue)) {
+                const mappedKeys = mappedSourceEvKeys[sourceValue];
+                if (input.id === 'plan_id' && mappedKeys.indexOf('plan_id') === -1) return false;
+                if (scope === 'ev') return mappedKeys.indexOf(input.id) !== -1;
             }
             return true;
         }
@@ -10658,6 +11280,10 @@ def render_page(values, error=""):
         ev_field_keys=EV_FORM_FIELD_KEYS,
         dd_ins_ev_field_keys=list(DD_INS_EV_FORM_FIELD_KEYS),
         dd_toolkit_ev_field_keys=list(DD_TOOLKIT_EV_FORM_FIELD_KEYS),
+        mapped_source_ev_field_keys={
+            source: list(mapped_ev_field_keys(mapping))
+            for source, mapping in CARRIER_MAPPINGS.items()
+        },
         pdf_source_payers=PDF_SOURCE_PAYERS,
         ev_plan_note_fields=list(EV_PLAN_NOTE_FIELD_KEYS),
         placeholders={},

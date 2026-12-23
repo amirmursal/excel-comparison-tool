@@ -1,0 +1,44 @@
+# Imagen carrier mappings
+
+Each `<source>.json` here adds a PDF source to the Imagen Row Form dropdown
+(no Python changes). Fields are keyed by the F-numbers of the "Imagen New BV
+Form" mapping doc (F1 Group Name … F99 Insurance Company/Phone #); the
+F-number → form field table is `IMAGEN_F_FIELD_KEYS` in `imagen_row_form.py`.
+
+## Adding a carrier
+
+1. Mark a sample PDF with FreeText annotations next to each value: `F23`,
+   `F65 & F68`, or with a rule in the note: `F31- No freq.`,
+   `F48- If code not found means not covered.`
+2. Draft the mapping:
+   `python tools/draft_imagen_mapping.py "<marked sample.pdf>" dd_xx "DD XX"`
+   → `imagen_mappings/dd_xx.draft.json` (drafts are not loaded).
+3. Fix the `"type": "todo"` fields and anything wrong (each field keeps the
+   text next to its marker in `_context`), then save as `dd_xx.json`.
+4. Restart the app. "DD XX" appears in the PDF source dropdown.
+
+## Top-level keys
+
+`source` (dropdown value), `label` (dropdown text), `payer` ((PMS) Payer),
+`ev_skip` (EV fields not required, e.g. `["plan_id"]`), `ocr` (OCR
+image-only pages), `output_note` (optional line under the output PDF table).
+
+## Rule types
+
+| type | reads |
+|---|---|
+| `label` | `"Label: value"` line; `label`, optional `occurrence`, `after` |
+| `regex` | `pattern` over the text; `group` or `template` (`"{1}, {2}"`) |
+| `table_row` | row starting with `row` (regex); token of kind `pick` (`percent`, `money`, `yes_no`, `date`, `na` or a regex) at `index`; `occurrence`, `after` |
+| `table_rows_where` | names of rows whose `pick` token at `index` equals `equals`, between `after` and `before` |
+| `column` | header table: `columns` (header names left→right), `row` (regex on the first column), `column` |
+| `code_percent` | `code` / `codes`; `strategy` `class_header` (percent on the class row above the code list) or `same_line`; `not_found` |
+| `highlighted` | which of `options` is printed in colour (selected tab) |
+| `fixed` | `value` |
+| `switch` | another field's value: `field` (`"F50"`), `cases`, `else`, `empty` |
+
+## Post steps (any rule)
+
+`extract` (regex; `extract_template`), `money` (`$1500.00`), `map`
+(`{"N": "No MTC"}`), `template` (`"Next Available {value}"`), `found` /
+`missing` (Yes/No from whether anything was read), `default`.

@@ -3554,6 +3554,177 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(percent(text, "D0120"), "100%")
         self.assertEqual(percent(text, "D2391"), "80%")
 
+    def _mapped_doc(self, text, pages=None):
+        return imagen_row_form._MappedDocument.from_text(text, pages)
+
+    def _mapped(self, rule, text, pages=None, values=None):
+        reader = imagen_row_form._MAPPED_RULES[rule["type"]]
+        value = reader(self._mapped_doc(text, pages), rule, values or {})
+        return imagen_row_form._mapped_apply_post(value, rule)
+
+    def test_mapped_f_numbers_cover_the_form(self):
+        keys = imagen_row_form.IMAGEN_F_FIELD_KEYS
+        self.assertEqual(sorted(keys), list(range(1, 100)))
+        self.assertEqual(keys[1], "group_name")
+        self.assertEqual(keys[23], "periodic_exams")
+        self.assertEqual(keys[24], "periodic_exams_limitations")
+        self.assertEqual(keys[98], "_override_pms_subscriber_id")
+
+    def test_mapped_label_and_post_steps(self):
+        text = (
+            "Group Name: OSF Healthcare System\n"
+            "Current Benefit Period: 01/01/2026-12/31/2026\n"
+            "Termination Date:\n"
+            "Missing Tooth Clause: N\n"
+        )
+        self.assertEqual(self._mapped({"type": "label", "label": "Group Name"}, text), "OSF Healthcare System")
+        self.assertEqual(self._mapped({"type": "label", "label": "Termination Date"}, text), "")
+        self.assertEqual(
+            self._mapped(
+                {
+                    "type": "label",
+                    "label": "Current Benefit Period",
+                    "extract": r"(\d{2}/\d{2})/\d{4}\s*-\s*(\d{2}/\d{2})/\d{4}",
+                    "extract_template": "{1} - {2}",
+                },
+                text,
+            ),
+            "01/01 - 12/31",
+        )
+        self.assertEqual(
+            self._mapped({"type": "label", "label": "Missing Tooth Clause", "map": {"N": "No MTC"}}, text),
+            "No MTC",
+        )
+
+    def test_mapped_table_row_money_and_occurrence(self):
+        text = (
+            "Benefit Maximum Information\n"
+            "Individual Individual $1500.0 $1500.0 $1500.0 $112.0 $112.0 $112.0 $1388.0 $1388.0 $1388.0\n"
+            "Individual Individual $2000.0 $2000.0 $2000.0 $0.0 $0.0 $0.0 $2000.0 $2000.0 $2000.0\n"
+        )
+        rule = {"type": "table_row", "after": "Benefit Maximum", "row": "Individual",
+                "pick": "money", "index": 6, "money": True}
+        self.assertEqual(self._mapped(rule, text), "$1388.00")
+        self.assertEqual(self._mapped(dict(rule, occurrence=2, index=0), text), "$2000.00")
+        self.assertEqual(self._mapped(dict(rule, occurrence=3), text), "")
+
+    def test_mapped_table_rows_where(self):
+        text = (
+            "Covered Benefits\n"
+            "Crown Services 50% 50% 50% Yes Yes Yes N/A\n"
+            "Orthodontic Services 50% 50% 50% No No No N/A\n"
+            "Diagnostic & Preventive Services - incl 100% 100% 100% No No No N/A\n"
+            "Commonly Requested Frequencies and Limitations\n"
+            "Other 50% No\n"
+        )
+        rule = {"type": "table_rows_where", "after": "^Covered Benefits",
+                "before": "Commonly Requested", "pick": "yes_no", "equals": "No",
+                "template": "Does not apply to: {value}"}
+        self.assertEqual(
+            self._mapped(rule, text),
+            "Does not apply to: Orthodontic Services, Diagnostic & Preventive Services",
+        )
+
+    def test_mapped_code_percent_class_header_and_not_found(self):
+        text = (
+            "CODE(s) SEARCH\n"
+            " Complex Oral Surgery Services\n"
+            "80% No N/A N/A\n"
+            "Code Description Copay $\n"
+            "D7210 EXTRACTION ERU TOOTH\n"
+            "Implant Body, Supported Crowns and\n"
+            "Pros, and Services 50% No N/A N/A\n"
+            "D6010 SURG PLACEMENT IMPLANT BODY\n"
+            " Diagnostic & Preventive Services\n"
+            "100% Yes N/A N/A\n"
+            "D1110 PROPHYLAXIS - ADULT\n"
+            "D1120 PROPHYLAXIS - CHILD\n"
+        )
+        rule = {"type": "code_percent", "after": r"CODE\(s\) SEARCH", "not_found": "Not Covered"}
+        self.assertEqual(self._mapped(dict(rule, code="D7210"), text), "80%")
+        self.assertEqual(self._mapped(dict(rule, code="D6010"), text), "50%")
+        self.assertEqual(self._mapped(dict(rule, code="D7140"), text), "Not Covered")
+        self.assertEqual(self._mapped(dict(rule, codes=["D1110", "D1120"]), text), "100%")
+        self.assertEqual(
+            self._mapped(dict(rule, codes=["D1110", "D7210"]), text), "D1110-100%, D7210-80%"
+        )
+        same_line = {"type": "code_percent", "code": "D2740", "strategy": "same_line"}
+        self.assertEqual(self._mapped(same_line, "D2740 Crown 50% N/A\n"), "50%")
+
+    def test_mapped_column_uses_heading_centres_and_wrapped_rows(self):
+        def words(y, *items):
+            return [{"text": t, "x0": x0, "x1": x1, "top": y, "bottom": y + 8} for t, x0, x1 in items]
+        page = (
+            words(10, ("Procedure", 66, 107), ("Frequency", 223, 265), ("Age", 395, 412),
+                  ("Limit", 414, 434), ("Next", 508, 527), ("Available", 529, 566))
+            + words(30, ("Full", 36, 51), ("Mouth/Panoramic", 53, 125), ("X-", 127, 136),
+                    ("1/36", 208, 225), ("rolling", 227, 252), ("month", 254, 280),
+                    ("N/A", 406, 423), ("12/20/2026", 514, 560))
+            + words(42, ("Rays", 77, 96))
+            + words(60, ("Crowns", 71, 101), ("1/5", 214, 226), ("rolling", 229, 254),
+                    ("year", 256, 273), ("Crowns", 348, 378), ("16+,", 380, 395),
+                    ("per", 518, 531), ("tooth", 534, 556))
+            + words(80, ("Periodontal", 48, 94), ("Scaling", 96, 125), ("1/24", 208, 225),
+                    ("N/A", 406, 423), ("per", 492, 506), ("quadrant;", 508, 546))
+            + words(92, ("quadrants", 500, 540), ("per", 542, 556), ("visit", 558, 574))
+        )
+        columns = ["Procedure", "Frequency", "Age Limit", "Next Available"]
+        rule = {"type": "column", "columns": columns}
+        self.assertEqual(
+            self._mapped(dict(rule, row="Full Mouth", column="Frequency"), "", [page]),
+            "1/36 rolling month",
+        )
+        self.assertEqual(
+            self._mapped(dict(rule, row="Crowns", column="Frequency"), "", [page]), "1/5 rolling year"
+        )
+        self.assertEqual(
+            self._mapped(dict(rule, row="Periodontal Scaling", column="Next Available"), "", [page]),
+            "per quadrant; quadrants per visit",
+        )
+        self.assertEqual(
+            self._mapped(dict(rule, row="Full Mouth/Panoramic", column="Frequency",
+                              found="Yes", missing="No"), "", [page]),
+            "Yes",
+        )
+        self.assertEqual(
+            self._mapped(dict(rule, row="Implants", column="Frequency", missing="No"), "", [page]),
+            "No",
+        )
+
+    def test_mapped_switch_reads_an_earlier_field(self):
+        rule = {"type": "switch", "field": "F50", "cases": {"Not Covered": "Not Covered"},
+                "else": "No info on web"}
+        self.assertEqual(
+            self._mapped(rule, "", values={"surgical_extraction_d7210": "Not Covered"}), "Not Covered"
+        )
+        self.assertEqual(
+            self._mapped(rule, "", values={"surgical_extraction_d7210": "80%"}), "No info on web"
+        )
+
+    def test_draft_tool_reads_marker_notes(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+        import draft_imagen_mapping as draft
+
+        self.assertEqual(draft.marker_entries("F65 & F68"), [([65, 68], "")])
+        self.assertEqual(draft.marker_entries("F31- No freq. "), [([31], "No freq.")])
+        self.assertEqual(
+            draft.marker_entries("F50 - If D7953 is not available = Not Covered.\rF51- No info on web."),
+            [([50], "If D7953 is not available = Not Covered."), ([51], "No info on web.")],
+        )
+        self.assertEqual(draft.note_rule("No freq."), {"type": "fixed", "value": "No Frequency"})
+        self.assertEqual(draft.note_rule("No Freq info on web."), {"type": "fixed", "value": "No info on web"})
+        self.assertIsNone(draft.note_rule(""))
+
+    def test_mapped_sources_are_registered(self):
+        self.assertIn("dd_il", imagen_row_form.CARRIER_MAPPINGS)
+        self.assertIn(("dd_il", "DD IL"), imagen_row_form.PDF_SOURCE_CHOICES)
+        self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS.get("dd_il"), "DD IL")
+        self.assertEqual(imagen_row_form.pdf_source_from_form({"pdf_source": "dd_il"}), "dd_il")
+        self.assertNotIn("plan_id", imagen_row_form.ev_required_field_keys("dd_il"))
+        for name, rule in imagen_row_form.CARRIER_MAPPINGS["dd_il"]["fields"].items():
+            self.assertIn(imagen_row_form._mapped_field_number(name), imagen_row_form.IMAGEN_F_FIELD_KEYS, name)
+            self.assertIn(rule["type"], imagen_row_form._MAPPED_RULES, name)
+
     def test_dd_toolkit_notes_frequency(self):
         freq = imagen_row_form._dd_toolkit_notes_frequency
         self.assertEqual(
@@ -7443,6 +7614,34 @@ class DdToolkitOutOfOrderPagesTest(unittest.TestCase):
         }
         self.assertEqual(
             imagen_row_form._dd_toolkit_breakdown_page_indexes(pages), {0, 7, 8}
+        )
+
+
+
+class DdInsUnrecognizedCodeTest(unittest.TestCase):
+    def test_has_code_skips_tab_list(self):
+        has = imagen_row_form._dd_ins_has_code
+        self.assertFalse(has("D8080 D8090 D910 D9223 D9230 D9310\n", "D8080"))
+        self.assertTrue(has("D8080 D8090 D910 D9223\n08080\nComments\n", "D8080"))
+
+    def test_comments_on_next_page(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 6 * len(text), "top": top, "bottom": top + 7}
+
+        page1 = [word("09310", 30, 400), word("100%", 500, 400), word("09944", 30, 560)]
+        page2 = [
+            word("21/12/2026,", 24, 17), word("05:05", 69, 17), word("Eligibility", 434, 17),
+            word("Comments", 30, 40),
+            word("This", 30, 55), word("procedure", 60, 55), word("code", 120, 55),
+            word("could", 150, 55), word("not", 185, 55), word("be", 210, 55),
+            word("recognized.", 228, 55),
+            word("1", 30, 80),
+            word("Amount", 30, 95), word("does", 80, 95), word("not", 110, 95),
+            word("apply", 135, 95), word("to", 170, 95), word("deductible", 185, 95),
+        ]
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_comments([page1, page2], "D9944"),
+            "This procedure code could not be recognized.",
         )
 
 
