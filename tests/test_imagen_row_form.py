@@ -3560,7 +3560,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
     def _mapped(self, rule, text, pages=None, values=None):
         reader = imagen_row_form._MAPPED_RULES[rule["type"]]
         value = reader(self._mapped_doc(text, pages), rule, values or {})
-        return imagen_row_form._mapped_apply_post(value, rule)
+        return imagen_row_form._mapped_apply_post(value, rule, values or {})
 
     def test_mapped_f_numbers_cover_the_form(self):
         keys = imagen_row_form.IMAGEN_F_FIELD_KEYS
@@ -3701,6 +3701,62 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             self._mapped(rule, "", values={"surgical_extraction_d7210": "80%"}), "No info on web"
         )
 
+    def test_mapped_left_aligned_column_with_start_rule_and_bullets(self):
+        def words(y, *items):
+            return [{"text": t, "x0": x0, "x1": x0 + 30, "top": y, "bottom": y + 8} for t, x0 in items]
+        page = (
+            words(10, ("Service", 10), ("Network", 100), ("Category", 160), ("Coinsurance", 230),
+                  ("Message**", 300), ("Last", 600), ("Visit*", 630))
+            + words(30, ("Cleanings/Prophy", 10), ("In-", 100), ("Preventive", 160), ("100%", 230),
+                    ("•", 300), ("Prophylaxis", 310), ("is", 350), ("covered", 370), ("12/04/2026", 600))
+            + words(42, ("laxis", 10), ("Network", 100), ("once", 300), ("in", 340), ("any", 360),
+                    ("6", 380), ("month", 400), ("period.", 440))
+            + words(54, ("Preventive", 160), ("100%", 230), ("•", 300), ("Adult", 310), ("age", 350),
+                    ("12.", 380))
+            + words(66, ("Other", 10), ("Basic", 40), ("•", 300), ("Occlusal", 310), ("guard", 360),
+                    ("(D9944).", 400))
+            + words(78, ("•", 300), ("Covered", 310), ("once", 360), ("per", 400), ("lifetime.", 430))
+        )
+        columns = ["Service", "Network", "Category", "Coinsurance", "Message**", "Last Visit*"]
+        rule = {"type": "column", "columns": columns, "align": "left",
+                "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)"}
+        self.assertEqual(
+            self._mapped(dict(rule, row="Cleanings", column="Coinsurance", extract=r"(\d{1,3}%)"), "", [page]),
+            "100%",
+        )
+        self.assertEqual(
+            self._mapped(dict(rule, row="Cleanings", column="Message**", bullet="Prophylaxis",
+                              frequency=True, default="No Frequency"), "", [page]),
+            "once in any 6 month period",
+        )
+        self.assertEqual(
+            self._mapped(dict(rule, row="Cleanings", column="Message**", bullet="Adult",
+                              frequency=True, default="No Frequency"), "", [page]),
+            "No Frequency",
+        )
+        self.assertEqual(
+            self._mapped(dict(rule, row="Other Basic", column="Message**", bullet="D9944",
+                              bullet_next=1, frequency=True), "", [page]),
+            "once per lifetime",
+        )
+        self.assertEqual(
+            self._mapped(dict(rule, row="Cleanings", column="Last Visit*"), "", [page]), "12/04/2026"
+        )
+
+    def test_mapped_times_field_contains_map_and_waiting_from_dates(self):
+        rule = {"type": "fixed", "value": "3 per family", "times_field": "F8"}
+        self.assertEqual(self._mapped(rule, "", values={"individual_deductible": "$50.00"}), "$150.00")
+        self.assertEqual(self._mapped(rule, "", values={}), "")
+        mapped = {"type": "fixed", "value": "is not covered", "contains_map": {"not": "Not Covered"},
+                  "else": "Covered"}
+        self.assertEqual(self._mapped(mapped, ""), "Not Covered")
+        self.assertEqual(self._mapped(dict(mapped, value="is covered"), ""), "Covered")
+        waiting = {"type": "waiting_from_dates", "after": "^Name Relationship Prev"}
+        text = "Name Relationship Prev Basic Major\nSmith Wife 01/01/26 01/01/26 01/01/26\n"
+        self.assertEqual(self._mapped(waiting, text), "No")
+        text = "Name Relationship Prev Basic Major\nSmith Wife 01/01/26 07/01/26 01/01/27\n"
+        self.assertEqual(self._mapped(waiting, text), "Yes - 6 months, 12 months")
+
     def test_draft_tool_reads_marker_notes(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
         import draft_imagen_mapping as draft
@@ -3721,9 +3777,12 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS.get("dd_il"), "DD IL")
         self.assertEqual(imagen_row_form.pdf_source_from_form({"pdf_source": "dd_il"}), "dd_il")
         self.assertNotIn("plan_id", imagen_row_form.ev_required_field_keys("dd_il"))
-        for name, rule in imagen_row_form.CARRIER_MAPPINGS["dd_il"]["fields"].items():
-            self.assertIn(imagen_row_form._mapped_field_number(name), imagen_row_form.IMAGEN_F_FIELD_KEYS, name)
-            self.assertIn(rule["type"], imagen_row_form._MAPPED_RULES, name)
+        self.assertIn(("guardian", "Guardian"), imagen_row_form.PDF_SOURCE_CHOICES)
+        self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS.get("guardian"), "Guardian")
+        for source in ("dd_il", "guardian"):
+            for name, rule in imagen_row_form.CARRIER_MAPPINGS[source]["fields"].items():
+                self.assertIn(imagen_row_form._mapped_field_number(name), imagen_row_form.IMAGEN_F_FIELD_KEYS, name)
+                self.assertIn(rule["type"], imagen_row_form._MAPPED_RULES, name)
 
     def test_dd_toolkit_notes_frequency(self):
         freq = imagen_row_form._dd_toolkit_notes_frequency

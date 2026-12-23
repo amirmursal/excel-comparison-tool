@@ -8247,7 +8247,7 @@ def _mapped_rule_table_rows_where(doc, rule, values):
     return ", ".join(names)
 
 
-def _mapped_column_records(doc, columns):
+def _mapped_column_records(doc, columns, align="center", starts=None):
     """Records of every table whose header row reads the given column names.
 
     Each word goes to the column whose heading centre is nearest. A record
@@ -8269,6 +8269,7 @@ def _mapped_column_records(doc, columns):
                 # under their heading, so a column is located by the centre
                 # of its heading words.
                 found_centers = []
+                found_lefts = []
                 position = 0
                 for parts in name_tokens:
                     while position < len(tokens) and tokens[position:position + len(parts)] != parts:
@@ -8277,19 +8278,35 @@ def _mapped_column_records(doc, columns):
                         break
                     first, last = row[position], row[position + len(parts) - 1]
                     found_centers.append((float(first["x0"]) + float(last["x1"])) / 2)
+                    found_lefts.append(float(first["x0"]))
                     position += len(parts)
                 if len(found_centers) == len(names):
                     centers = found_centers
+                    lefts = found_lefts
                 continue
             if re.search(r"\bPage\s+\d+\s+of\s+\d+\b", joined, re.IGNORECASE):
                 centers = None
                 continue
             cells = [[] for _ in names]
             for word in row:
-                middle = (float(word["x0"]) + float(word["x1"])) / 2
-                column = min(range(len(centers)), key=lambda i: abs(centers[i] - middle))
+                if align == "left":
+                    # Left-aligned (web) tables: a word belongs to the last
+                    # column whose heading starts at or before it.
+                    x = float(word["x0"]) + 6
+                    column = max([i for i, left in enumerate(lefts) if left <= x] or [0])
+                else:
+                    middle = (float(word["x0"]) + float(word["x1"])) / 2
+                    column = min(range(len(centers)), key=lambda i: abs(centers[i] - middle))
                 cells[column].append(str(word["text"]))
-            if len(names) > 1 and cells[1]:
+            if starts is not None:
+                # Matched against the cells joined by tabs, so a rule can
+                # look at several columns ("[^\t]+\tIn-").
+                is_start = bool(cells[0]) and bool(
+                    starts.match("\t".join(" ".join(cell) for cell in cells))
+                )
+            else:
+                is_start = len(names) > 1 and bool(cells[1])
+            if is_start:
                 records.append([list(cell) for cell in cells])
             elif records:
                 for i, cell in enumerate(cells):
@@ -8304,11 +8321,15 @@ def _mapped_rule_column(doc, rule, values):
     """Cell of a header table: the record whose first column starts with
     "row" (regex), value of column "column". "columns" lists the header
     names left to right, e.g. ["Procedure", "Frequency", "Age Limit",
-    "Next Available"].
+    "Next Available"]. "align": "left" for left-aligned tables; "starts"
+    (regex on the row's cells joined by tabs) marks the rows that begin a
+    record (otherwise any row with text
+    in the second column does).
     """
     columns = rule["columns"]
     row_re = re.compile(rf"^(?:{rule['row']})", re.IGNORECASE)
-    for record in _mapped_column_records(doc, columns):
+    starts = re.compile(rf"^(?:{rule['starts']})", re.IGNORECASE) if rule.get("starts") else None
+    for record in _mapped_column_records(doc, columns, rule.get("align", "center"), starts):
         if row_re.match(record[columns[0]]):
             return record.get(rule["column"], "")
     return ""
@@ -8401,6 +8422,28 @@ def _mapped_rule_highlighted(doc, rule, values):
     return ""
 
 
+def _mapped_rule_waiting_from_dates(doc, rule, values):
+    """Waiting period from a row of coverage effective dates: the first
+    date is the base (Preventive); a later date means a waiting period of
+    that many months. "No" when all dates match.
+    """
+    row_re = re.compile(rf"^(?:{rule.get('row', '.')})", re.IGNORECASE)
+    for line in doc.lines_after(rule.get("after")):
+        dates = re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{2,4})\b", line)
+        if len(dates) < 2 or not row_re.match(line):
+            continue
+        def months(date):
+            month, _day, year = (int(part) for part in date)
+            year += 2000 if year < 100 else 0
+            return year * 12 + month
+        base = months(dates[0])
+        later = sorted({months(date) - base for date in dates[1:] if months(date) > base})
+        if not later:
+            return "No"
+        return "Yes - " + ", ".join("%d months" % gap for gap in later)
+    return ""
+
+
 def _mapped_rule_fixed(doc, rule, values):
     return str(rule.get("value", ""))
 
@@ -8430,6 +8473,7 @@ _MAPPED_RULES = {
     "highlighted": _mapped_rule_highlighted,
     "fixed": _mapped_rule_fixed,
     "switch": _mapped_rule_switch,
+    "waiting_from_dates": _mapped_rule_waiting_from_dates,
 }
 
 
@@ -8444,17 +8488,66 @@ def _mapped_money(value):
         return str(value or "")
 
 
-def _mapped_apply_post(value, rule):
-    """Post steps on a rule's value, in this order: extract (+ template),
+def _mapped_bullets(value):
+    """Bullet notes in a cell: "• A ... • B ..." -> ["A ...", "B ..."]."""
+    parts = [part.strip() for part in re.split(r"\s*•\s*", str(value or ""))]
+    return [part for part in parts if part]
+
+
+def _mapped_frequency(note):
+    """Frequency phrase of a note ("once in any 6 consecutive month
+    period"), or "" when the note gives none."""
+    clause = _dd_toolkit_frequency_clause(note)
+    return clause if clause and clause != str(note or "").strip() else ""
+
+
+def _mapped_apply_post(value, rule, values=None):
+    """Post steps on a rule's value, in this order: bullet (+ bullet_next),
+    frequency, extract (+ template), contains_map / else, times_field,
     money, map, template, found / missing, default.
     """
     value = str(value or "").strip()
+    if value and rule.get("bullet"):
+        bullets = _mapped_bullets(value)
+        pattern = re.compile(rule["bullet"], re.IGNORECASE)
+        picked = ""
+        for index, bullet in enumerate(bullets):
+            if pattern.search(bullet):
+                extra = bullets[index + 1:index + 1 + int(rule.get("bullet_next", 0))]
+                picked = " ".join([bullet] + extra)
+                break
+        value = picked
+    if value and rule.get("frequency"):
+        value = _mapped_frequency(value)
     if value and rule.get("extract"):
         match = re.search(rule["extract"], value, re.IGNORECASE)
         if match and rule.get("extract_template"):
             value = _mapped_template(rule["extract_template"], match.groups()).strip()
         elif match:
             value = (match.group(1) if match.groups() else match.group(0)).strip()
+        else:
+            value = ""
+    if value and rule.get("contains_map"):
+        hit = next(
+            (result for pattern, result in rule["contains_map"].items()
+             if re.search(pattern, value, re.IGNORECASE)),
+            None,
+        )
+        if hit is not None:
+            value = str(hit)
+        elif "else" in rule and rule.get("type") != "switch":
+            value = str(rule["else"])
+    if value and rule.get("times_field"):
+        # "3" per family x the individual amount of another field.
+        other = (values or {}).get(
+            IMAGEN_F_FIELD_KEYS.get(_mapped_field_number(rule["times_field"]), ""), ""
+        )
+        count = re.search(r"\d+(?:\.\d+)?", value)
+        amount = re.search(r"[\d,]+(?:\.\d+)?", str(other or ""))
+        if count and amount:
+            value = "$%.2f" % (
+                Decimal(count.group(0)) * Decimal(amount.group(0).replace(",", ""))
+            )
         else:
             value = ""
     if value and rule.get("money"):
@@ -8495,7 +8588,7 @@ def extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping):
             logger.warning("Mapping %s F%d: unknown rule type %r", mapping.get("source"), number, rule.get("type"))
             continue
         try:
-            value = _mapped_apply_post(reader(doc, rule, found), rule)
+            value = _mapped_apply_post(reader(doc, rule, found), rule, found)
         except Exception:
             logger.exception("Mapping %s F%d failed", mapping.get("source"), number)
             continue

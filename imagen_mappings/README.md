@@ -31,14 +31,15 @@ image-only pages), `output_note` (optional line under the output PDF table).
 | `regex` | `pattern` over the text; `group` or `template` (`"{1}, {2}"`) |
 | `table_row` | row starting with `row` (regex); token of kind `pick` (`percent`, `money`, `yes_no`, `date`, `na` or a regex) at `index`; `occurrence`, `after` |
 | `table_rows_where` | names of rows whose `pick` token at `index` equals `equals`, between `after` and `before` |
-| `column` | header table: `columns` (header names left→right), `row` (regex on the first column), `column` |
+| `column` | header table: `columns` (header names left→right), `row` (regex on the first column), `column` ; `align: "left"` for left-aligned (web) tables; `starts` = regex on a row's cells joined by tabs that begins a record (e.g. `[^\t]+\tIn-`) |
 | `code_percent` | `code` / `codes`; `strategy` `class_header` (percent on the class row above the code list) or `same_line`; `not_found` |
 | `highlighted` | which of `options` is printed in colour (selected tab) |
 | `fixed` | `value` |
 | `switch` | another field's value: `field` (`"F50"`), `cases`, `else`, `empty` |
+| `waiting_from_dates` | row of effective dates (`after`, `row`): later than the first → `Yes - N months`, else `No` |
 
 ## Post steps (any rule)
 
-`extract` (regex; `extract_template`), `money` (`$1500.00`), `map`
+`bullet` (regex picks one `•` note of the cell; `bullet_next` adds the following N), `frequency` (frequency phrase of the note, empty if none), `extract` (regex; `extract_template`), `contains_map` (`{regex: value}`, `else`), `times_field` (count × another field's amount, e.g. `"F8"`), `money` (`$1500.00`), `map`
 (`{"N": "No MTC"}`), `template` (`"Next Available {value}"`), `found` /
 `missing` (Yes/No from whether anything was read), `default`.
