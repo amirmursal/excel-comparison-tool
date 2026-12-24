@@ -8447,7 +8447,8 @@ def _mapped_rule_column(doc, rule, values):
     """Cell of a header table: the record whose first column starts with
     "row" (regex), value of column "column". "columns" lists the header
     names left to right, e.g. ["Procedure", "Frequency", "Age Limit",
-    "Next Available"]. "align": "left" for left-aligned tables; "starts"
+    "Next Available"]. "column" can be a list: those cells joined with
+    "join" ("; " by default). "align": "left" for left-aligned tables; "starts"
     (regex on the row's cells joined by tabs) marks the rows that begin a
     record (otherwise any row with text
     in the second column does).
@@ -8457,7 +8458,12 @@ def _mapped_rule_column(doc, rule, values):
     starts = re.compile(rf"^(?:{rule['starts']})", re.IGNORECASE) if rule.get("starts") else None
     for record in _mapped_column_records(doc, columns, rule.get("align", "center"), starts):
         if row_re.match(record[columns[0]]):
-            return record.get(rule["column"], "")
+            wanted = rule["column"]
+            if isinstance(wanted, list):
+                # Several cells of the row (one field marked on each).
+                cells = [record.get(name, "").strip() for name in wanted]
+                return str(rule.get("join", "; ")).join(cell for cell in cells if cell)
+            return record.get(wanted, "")
     return ""
 
 

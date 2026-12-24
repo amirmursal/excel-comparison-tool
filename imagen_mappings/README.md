@@ -31,7 +31,7 @@ image-only pages), `output_note` (optional line under the output PDF table).
 | `regex` | `pattern` over the text; `group` or `template` (`"{1}, {2}"`) |
 | `table_row` | row starting with `row` (regex); token of kind `pick` (`percent`, `money`, `yes_no`, `date`, `na` or a regex) at `index`; `occurrence`, `after` |
 | `table_rows_where` | names of rows whose `pick` token at `index` equals `equals`, between `after` and `before` |
-| `column` | header table: `columns` (header names left→right), `row` (regex on the first column), `column` ; `align: "left"` for left-aligned (web) tables; `starts` = regex on a row's cells joined by tabs that begins a record (e.g. `[^\t]+\tIn-`) |
+| `column` | header table: `columns` (header names left→right), `row` (regex on the first column), `column` (a list joins several cells with `join`, default `"; "`) ; `align: "left"` for left-aligned (web) tables; `starts` = regex on a row's cells joined by tabs that begins a record (e.g. `[^\t]+\tIn-`) |
 | `code_percent` | `code` / `codes`; `strategy` `class_header` (percent on the class row above the code list) or `same_line`; `not_found` |
 | `highlighted` | which of `options` is printed in colour (selected tab) |
 | `fixed` | `value` |

@@ -81,6 +81,7 @@
 
     "F64": {"type": "code_percent", "code": "D2740", "after": "CODE\\(s\\) SEARCH", "not_found": "Not Covered"},
     "F65": {"type": "column", "columns": ["Procedure", "Frequency", "Age Limit", "Next Available"], "row": "Crowns", "column": "Frequency"},
+    "F66": {"type": "column", "columns": ["Procedure", "Frequency", "Age Limit", "Next Available"], "row": "Crowns", "column": ["Age Limit", "Next Available"]},
     "F67": {"type": "code_percent", "code": "D2950", "after": "CODE\\(s\\) SEARCH", "not_found": "Not Covered"},
     "F68": {"type": "column", "columns": ["Procedure", "Frequency", "Age Limit", "Next Available"], "row": "Crowns", "column": "Frequency"},
     "F69": {"type": "regex", "pattern": "^(Crowns and prosthodontics are paid on [^.]*\\.)"},

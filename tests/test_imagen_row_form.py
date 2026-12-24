@@ -3691,6 +3691,10 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             self._mapped(dict(rule, row="Implants", column="Frequency", missing="No"), "", [page]),
             "No",
         )
+        self.assertEqual(
+            self._mapped(dict(rule, row="Crowns", column=["Age Limit", "Next Available"]), "", [page]),
+            "Crowns 16+,; per tooth",
+        )
 
     def test_mapped_switch_reads_an_earlier_field(self):
         rule = {"type": "switch", "field": "F50", "cases": {"Not Covered": "Not Covered"},
