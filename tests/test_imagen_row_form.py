@@ -4348,6 +4348,91 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(mappings["child"]["fields"]["F2"]["value"], "c")
         self.assertEqual(mappings["base"]["fields"]["F2"]["value"], "b")
 
+    def test_denticon_waiting_period_note_wordings(self):
+        for line, expected in (
+            ("Waiting Period Applies to: N/A", "N/A"),
+            ("Waiting Period Applies to: Major 12 months", "Major 12 months"),
+            ("Waiting Period Applies: Major", "Major"),
+            ("Waiting Period Applies: Total 6 months", "Total 6 months"),
+        ):
+            words = []
+            for top, text in ((10, "Benefit Plan Notes"), (30, line)):
+                for index, word in enumerate(text.split()):
+                    words.append({"text": word, "x0": 20 + index * 60, "x1": 70 + index * 60,
+                                  "top": top, "bottom": top + 8})
+            self.assertEqual(imagen_row_form._waiting_period_applies_note([words]), expected)
+
+    PYTHON_READ_SOURCES = ("dd_ins", "dd_toolkit", "metlife", "denticon")
+
+    def test_python_read_sources_have_a_mapping_file(self):
+        for source in self.PYTHON_READ_SOURCES:
+            mapping = imagen_row_form.CARRIER_MAPPINGS[source]
+            choices = [key for key, _label in imagen_row_form.PDF_SOURCE_CHOICES]
+            self.assertEqual(choices.count(source), 1)
+            self.assertEqual(
+                dict(imagen_row_form.PDF_SOURCE_CHOICES)[source], mapping["label"]
+            )
+            self.assertEqual(
+                imagen_row_form.PDF_SOURCE_PAYERS.get(source), mapping.get("payer")
+            )
+            # The page and the server ask for the same EV fields.
+            self.assertEqual(
+                imagen_row_form.mapped_ev_field_keys(mapping),
+                imagen_row_form.ev_required_field_keys(source),
+            )
+            self.assertFalse(imagen_row_form.mapped_source_needs_network(source))
+            for name, rule in mapping["fields"].items():
+                self.assertIn(
+                    imagen_row_form._mapped_field_number(name),
+                    imagen_row_form.IMAGEN_F_FIELD_KEYS,
+                    name,
+                )
+                self.assertEqual(rule["type"], imagen_row_form.MAPPED_READER_RULE, name)
+                self.assertTrue(rule["reads"], name)
+        self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS["dd_toolkit"], "DD Toolkit")
+        self.assertNotIn("denticon", imagen_row_form.PDF_SOURCE_PAYERS)
+
+    def _read_with_own_rules(self, rules):
+        mapping = {
+            "source": "metlife",
+            "fields": {"F1": {"type": "reader", "reads": "header"}, **rules},
+        }
+        reader = mock.Mock(
+            return_value=("reader text", {"group_name": "Reader", "carrier_phone": "555", "_plan_notes": ["n"]})
+        )
+        doc = self._mapped_doc("Group Number: 12\n")
+        with mock.patch.dict(imagen_row_form.CARRIER_MAPPINGS, {"metlife": mapping}), \
+                mock.patch.object(imagen_row_form, "extract_metlife_fields_from_pdf_bytes", reader), \
+                mock.patch.object(imagen_row_form, "_MappedDocument", return_value=doc):
+            return imagen_row_form.pdf_reader_for_source("metlife")(b"")
+
+    def test_mapping_rule_wins_over_the_python_reader(self):
+        text, found = self._read_with_own_rules({
+            "F2": {"type": "label", "label": "Group Number"},
+            "F4": {"type": "fixed", "value": "PPO"},
+        })
+        self.assertEqual(text, "reader text")
+        self.assertEqual(found["group_number"], "12")
+        self.assertEqual(found["provider_network_status"], "PPO")
+        # Everything else the reader found is kept.
+        self.assertEqual(found["group_name"], "Reader")
+        self.assertEqual(found["carrier_phone"], "555")
+        self.assertEqual(found["_plan_notes"], ["n"])
+
+    def test_mapping_rule_that_finds_nothing_keeps_the_readers_value(self):
+        _text, found = self._read_with_own_rules(
+            {"F1": {"type": "label", "label": "Not Printed"}}
+        )
+        self.assertEqual(found["group_name"], "Reader")
+
+    def test_python_readers_work_without_their_mapping_file(self):
+        with mock.patch.object(imagen_row_form, "CARRIER_MAPPINGS", {}):
+            self.assertIs(
+                imagen_row_form.pdf_reader_for_source("dd_ins"),
+                imagen_row_form.extract_dd_ins_fields_from_pdf_bytes,
+            )
+            self.assertEqual(imagen_row_form.pdf_source_from_form({"pdf_source": "dd_ins"}), "dd_ins")
+
     def test_mapped_sources_are_registered(self):
         self.assertIn("dd_il", imagen_row_form.CARRIER_MAPPINGS)
         self.assertIn(("dd_il", "DD IL"), imagen_row_form.PDF_SOURCE_CHOICES)

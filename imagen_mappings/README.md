@@ -1,8 +1,8 @@
 # Imagen carrier mappings
 
-Each `<source>.json` here adds a PDF source to the Imagen Row Form dropdown
-(no Python changes). Fields are keyed by the F-numbers of the "Imagen New BV
-Form" mapping doc (F1 Group Name … F99 Insurance Company/Phone #); the
+Each `<source>.json` here adds a PDF source to the Imagen Row Form dropdown (no
+Python changes), or describes a carrier that Python code reads (see "Carriers
+read by Python"). Fields are keyed by the F-numbers of the "Imagen New BV Form" mapping doc (F1 Group Name … F99 Insurance Company/Phone #); the
 F-number → form field table is `IMAGEN_F_FIELD_KEYS` in `imagen_row_form.py`.
 
 ## Adding a carrier
@@ -47,6 +47,18 @@ patient in the file name picks the member), `network_from_status` (Provider Netw
 | `next_eligible` | `Next Eligible on MM/DD/YYYY` from the lines named in `rows`, `after` |
 | `field` | the value already read for `field` (`"F9"`), mostly inside `remaining` |
 | `remaining` | field `of` (`"F6"`) minus the amount read by rule `less`, never below `$0.00` |
+
+## Carriers read by Python
+
+`dd_ins.json`, `dd_toolkit.json`, `metlife.json` and `denticon.json` have fields
+like `{"type": "reader", "reads": "..."}`. Python code in `imagen_row_form.py`
+reads those; `reads` only says where the value comes from. Editing `reads` or
+deleting the field changes nothing.
+
+To change one field, replace its line with any other rule, for example
+`"F69": {"type": "fixed", "value": "Prep Date"}`. That rule wins when it finds a
+value; when it finds nothing, the Python value stays. When the Python reader
+changes, update `reads` too.
 
 ## Post steps (any rule)
 

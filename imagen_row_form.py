@@ -1905,7 +1905,7 @@ _MAX_APPLIES_PREVENTATIVE_NOTE_RE = re.compile(
     re.IGNORECASE,
 )
 _WAITING_PERIOD_APPLIES_NOTE_RE = re.compile(
-    r"^waiting\s+period\s+applies\s*:?\s*(.*)$",
+    r"^waiting\s+period\s+applies(?:\s+to\b)?\s*:?\s*(.*)$",
     re.IGNORECASE,
 )
 _PERM_MOLARS_NOTE_RE = re.compile(
@@ -2048,7 +2048,7 @@ def _max_applies_preventative_note(page_word_lists):
 
 
 def _waiting_period_applies_note(page_word_lists):
-    """Note text for Waiting Period Applies: under Benefit Plan Notes."""
+    """Note text for Waiting Period Applies: (or Applies to:) under Benefit Plan Notes."""
     return _benefit_plan_note(page_word_lists, _WAITING_PERIOD_APPLIES_NOTE_RE)
 
 
@@ -8496,6 +8496,9 @@ IMAGEN_F_FIELD_KEYS = {
     99: "insurance_company_phone",
 }
 
+# Rule type of fields that a Python reader reads (DD INS, DD ToolKit, MetLife,
+# Denticon). Such a rule only documents where the value comes from.
+MAPPED_READER_RULE = "reader"
 IMAGEN_MAPPINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "imagen_mappings")
 
 
@@ -9674,15 +9677,41 @@ def _mapped_rule_for_network(rule, network):
     return merged
 
 
-def extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping, network="", patient=None):
+def _mapping_own_rules(mapping):
+    """The fields a mapping reads itself: all but its "reader" fields."""
+    return {
+        name: rule
+        for name, rule in ((mapping or {}).get("fields") or {}).items()
+        if not (isinstance(rule, dict) and rule.get("type") == MAPPED_READER_RULE)
+    }
+
+
+def extract_reader_fields_with_mapping(
+    pdf_bytes, reader, mapping, network="", patient=None
+):
+    """(text, found) of a Python reader, with the mapping's own rules on top.
+
+    A rule that finds nothing leaves the reader's value in place.
+    """
+    text, found = reader(pdf_bytes)
+    _text, found = extract_mapped_fields_from_pdf_bytes(
+        pdf_bytes, mapping, network, patient, found=found
+    )
+    return text, found
+
+
+def extract_mapped_fields_from_pdf_bytes(
+    pdf_bytes, mapping, network="", patient=None, found=None
+):
     """(text, found) for a mapped source; same shape as the other readers.
 
     Fields run in F-number order, so a "switch" can read a lower field.
     "network" ("in" / "out") picks each rule's "network" override.
     "patient" ({"name", "dob"}) picks the member of a "family_pdf" source.
+    "found" holds values already read by a Python reader, if any.
     """
     doc = _MappedDocument(pdf_bytes, ocr=mapping.get("ocr", True))
-    found = {"_plan_notes": []}
+    found = {"_plan_notes": [], **(found or {})}
     if mapping.get("family_pdf"):
         dob_differs = doc.find_member(patient, mapping["family_pdf"])
         if dob_differs:
@@ -9691,7 +9720,7 @@ def extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping, network="", patient
             found["_patient_notice"] = PATIENT_NOT_IN_PDF_NOTICE.format(
                 name=(patient or {}).get("name") or "The patient"
             )
-    fields = mapping.get("fields") or {}
+    fields = _mapping_own_rules(mapping)
     ordered = sorted(
         (number, rule)
         for name, rule in fields.items()
@@ -9746,13 +9775,21 @@ def pdf_reader_for_source(source, network="", patient=None):
     """Extractor for the selected PDF source dropdown value. "network"
     ("in" / "out") is used by mapped sources that read by network, "patient"
     ({"name", "dob"}) by mapped sources whose PDF lists the whole family."""
-    if source == PDF_SOURCE_METLIFE:
-        return extract_metlife_fields_from_pdf_bytes
-    if source == PDF_SOURCE_DD_INS:
-        return extract_dd_ins_fields_from_pdf_bytes
-    if source == PDF_SOURCE_DD_TOOLKIT:
-        return extract_dd_toolkit_fields_from_pdf_bytes
     mapping = mapped_pdf_source(source)
+    python_reader = {
+        PDF_SOURCE_DENTICON: extract_fields_from_pdf_bytes,
+        PDF_SOURCE_METLIFE: extract_metlife_fields_from_pdf_bytes,
+        PDF_SOURCE_DD_INS: extract_dd_ins_fields_from_pdf_bytes,
+        PDF_SOURCE_DD_TOOLKIT: extract_dd_toolkit_fields_from_pdf_bytes,
+    }.get(source)
+    if python_reader:
+        # Their mapping files describe the reader; only rules of another type
+        # than "reader" change what is read.
+        if not _mapping_own_rules(mapping):
+            return python_reader
+        return lambda pdf_bytes: extract_reader_fields_with_mapping(
+            pdf_bytes, python_reader, mapping, network, patient
+        )
     if mapping:
         return lambda pdf_bytes: extract_mapped_fields_from_pdf_bytes(
             pdf_bytes, mapping, network, patient
