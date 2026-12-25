@@ -3272,7 +3272,15 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
                 "Sealants are payable for the first permanent molars for age 8 and "
                 "under; second permanent molars for age 13 and under."
             ),
-            "first permanent molars",
+            "first permanent molars for age 8 and under; "
+            "second permanent molars for age 13 and under",
+        )
+        self.assertEqual(
+            molars(
+                "Sealants are payable for first and second permanent molars for age 15 "
+                "and under, limited to once per tooth per three-year period."
+            ),
+            "first and second permanent molars for age 15 and under",
         )
         self.assertEqual(molars("Sealants on permanent molars only."), "permanent molars")
         self.assertEqual(molars("Sealants are covered."), "")
@@ -4102,6 +4110,67 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(met(text, "Diagnostic"), "N/A")
         self.assertEqual(met(text, "Preventive"), "03/01/2027")
         self.assertEqual(met(text, "Implants"), "")
+
+    def test_dd_toolkit_waiting_period_with_two_network_columns(self):
+        text = (
+            "Benefit Breakdown\n"
+            "PPO Dentist Nonparticipating Dentist\n"
+            "Waiting Period Waiting Period\n"
+            "Diagnostic % Met Date % Met Date\n"
+            "D0120 Oral Exam 100% {} 80% 04/01/2027\n"
+        )
+        met = imagen_row_form._dd_toolkit_table_met_date
+        self.assertEqual(met(text.format("N/A")), "N/A")
+        self.assertEqual(met(text.format("03/01/2027")), "03/01/2027")
+
+    def test_dd_toolkit_fluoride_frequency_without_age(self):
+        strip = imagen_row_form._dd_toolkit_without_age
+        for age in ("for age 18 and under", "through age 18", "up to age 18", "under age 19"):
+            self.assertEqual(
+                strip(f"Fluoride treatments are payable twice per calendar year {age}."),
+                "Fluoride treatments are payable twice per calendar year.",
+            )
+        self.assertEqual(strip("Payable once in 12 months."), "Payable once in 12 months.")
+
+    def test_dd_toolkit_crowns_downgrade(self):
+        def downgrade(row, *notes):
+            text = f"Benefit Breakdown\nMajor Restorative\nD2740 Crown {row}\n"
+            percent = imagen_row_form._dd_toolkit_code_percent(text, "D2740")
+            return imagen_row_form._dd_toolkit_crowns_downgrade(text, percent, notes)
+
+        cast = "Cast restorations (including crowns and onlays) are payable once in any five-year period."
+        inlay = "Inlays are not covered services and will be optioned to an amalgam or resin restoration."
+        self.assertEqual(downgrade("50% N/A 50% N/A", inlay, cast), "No")
+        self.assertEqual(downgrade("Optional N/A Optional N/A", cast), "Yes")
+        self.assertEqual(downgrade("50% N/A", "Porcelain crowns are optioned to a metal crown."), "Yes")
+        self.assertEqual(downgrade("Not Covered N/A", cast), "No")
+        self.assertEqual(downgrade("", cast), "")
+
+    def test_dd_toolkit_history_has_no_leading_no(self):
+        value = imagen_row_form._dd_toolkit_history_value
+        self.assertEqual(
+            value("No Payment was issued on service dates of 12/05/2026, 06/13/2026"),
+            "Payment was issued on service dates of 12/05/2026, 06/13/2026",
+        )
+        self.assertEqual(value("No Not covered due to the patient's age"), "Not covered due to the patient's age")
+        self.assertEqual(value("Not covered"), "Not covered")
+        self.assertEqual(value("Yes"), "Yes")
+
+    def test_dd_toolkit_file_is_named_after_the_insurance_company(self):
+        name = imagen_row_form.output_pdf_download_name
+        values = {"patient_name": "Jane Doe", "pms_payer": "DD Toolkit", "pms_patient_id": "1",
+                  "insurance_company_phone": "DD of MI"}
+        self.assertEqual(name(values, "bv", "dd_toolkit"), "Jane Doe-Delta Dental MI-1-BV.pdf")
+        self.assertEqual(name(values, "ev", "dd_toolkit"), "Jane Doe-Delta Dental MI-1-EV.pdf")
+        self.assertEqual(name(values, "bv", "dd_ins"), "Jane Doe-DD Toolkit-1-BV.pdf")
+        for typed, payer in (("DD MI", "Delta Dental MI"), ("DD of MI / 800-555-0100", "Delta Dental MI"),
+                             ("Delta Dental of Michigan", "Delta Dental Michigan"), ("DD Toolkit", "DD Toolkit")):
+            values["insurance_company_phone"] = typed
+            self.assertEqual(name(values, "bv", "dd_toolkit"), f"Jane Doe-{payer}-1-BV.pdf")
+        # The page saves under the server's name, not one of its own.
+        self.assertIn("link.download = blob.fileName;", imagen_row_form.PAGE_TEMPLATE)
+        values["insurance_company_phone"] = "www.example.test"
+        self.assertEqual(name(values, "bv", "dd_toolkit"), "Jane Doe-DD Toolkit-1-BV.pdf")
 
     def test_dd_toolkit_cob_payment_option_type(self):
         cob = imagen_row_form._dd_toolkit_cob_payment_option

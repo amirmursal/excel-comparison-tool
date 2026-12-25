@@ -454,12 +454,25 @@ def _download_name_part(value, drop_hyphens=False):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def output_pdf_download_name(values, variant="bv"):
-    """patient-payer-patient id-BV/EV, so two users do not save the same file."""
+def output_pdf_download_name(values, variant="bv", source=""):
+    """patient-payer-patient id-BV/EV, so two users do not save the same file.
+
+    DD ToolKit covers several Delta Dental companies, so its files are named
+    after the insurance company: "DD of MI" gives "Delta Dental MI".
+    """
     values = values or {}
+    payer = values.get("pms_payer")
+    if source == PDF_SOURCE_DD_TOOLKIT:
+        company = re.match(
+            r"(?:DD|Delta\s+Dental)\s+(?:of\s+)?(?!tool\s*kit)([A-Za-z]+(?:\s+[A-Za-z]+)*)",
+            str(values.get("insurance_company_phone") or "").strip(),
+            re.IGNORECASE,
+        )
+        if company:
+            payer = f"Delta Dental {company.group(1)}"
     pieces = [
         _download_name_part(values.get("patient_name")),
-        _download_name_part(values.get("pms_payer")),
+        _download_name_part(payer),
         _download_name_part(values.get("pms_patient_id"), drop_hyphens=True),
     ]
     pieces = [piece for piece in pieces if piece]
@@ -6711,10 +6724,12 @@ def _dd_toolkit_table_met_date(text, table="Diagnostic"):
         ]D0120 I Oral Exam 100% I NIA
 
     gives "N/A" (the text layer prints N/A as "NIA" / "N1A"). A date in that
-    column is returned as printed.
+    column is returned as printed. With a column pair per network the heading
+    wraps ("Waiting Period" above "Diagnostic % Met Date % Met Date"); the
+    first pair is read, the one the "%" fields use.
     """
     header = re.compile(
-        rf"^\s*{re.escape(table)}\s+%\s+Waiting\s+Period\s+Met\s+Date\b", re.IGNORECASE
+        rf"^\s*{re.escape(table)}\s+%\s+(?:Waiting\s+Period\s+)?Met\s+Date\b", re.IGNORECASE
     )
     lines = _dd_toolkit_breakdown_with(text, header.pattern).splitlines()
     for index, line in enumerate(lines):
@@ -6724,7 +6739,11 @@ def _dd_toolkit_table_met_date(text, table="Diagnostic"):
             percent = re.search(r"\d{1,3}\s*%|Not\s+Covered", row, re.IGNORECASE)
             if not percent:
                 continue
-            rest = row[percent.end():].strip(" |I")
+            rest = row[percent.end():]
+            following = re.search(r"\d{1,3}\s*%|Not\s+Covered", rest, re.IGNORECASE)
+            if following:
+                rest = rest[:following.start()]
+            rest = rest.strip(" |I")
             date = re.search(r"\d{1,2}/\d{1,2}/\d{2,4}", rest)
             if date:
                 return date.group(0)
@@ -6790,16 +6809,52 @@ def _dd_toolkit_note_ages(note):
 
 
 def _dd_toolkit_perm_molars(note):
-    """The first "... permanent molars" phrase in a note, as printed:
-    "Sealants are payable for the first permanent molars for age 8 ..."
-    gives "first permanent molars". "" when the note names none.
+    """The permanent molars part of a note, with its ages: "Sealants are
+    payable for the first permanent molars for age 8 and under; second
+    permanent molars for age 13 and under. Limited to once ..." gives "first
+    permanent molars for age 8 and under; second permanent molars for age 13
+    and under". "" when the note names none.
     """
+    which = r"(?:first|1st|second|2nd|third|3rd)"
     match = re.search(
-        r"\b(?:(?:first|1st|second|2nd|third|3rd)\s+)?permanent\s+molars?\b",
+        rf"\b(?:{which}(?:\s+(?:and|or)\s+{which})?\s+)?permanent\s+molars?\b"
+        r".*?(?=[\s,;]*\b(?:limited\s+to|payable|once|twice|only)\b|\.|$)",
         str(note or ""),
         re.IGNORECASE,
     )
-    return match.group(0) if match else ""
+    return match.group(0).strip(" ,;") if match else ""
+
+
+def _dd_toolkit_without_age(note):
+    """A note without its age limit, which has a field of its own: "payable
+    twice per calendar year for age 18 and under." gives "payable twice per
+    calendar year."."""
+    return re.sub(
+        r",?\s*\b(?:(?:for|through|up\s+to|to|until)\s+)?(?:(?:under|below)\s+)?(?:the\s+)?"
+        r"age\s+(?:of\s+)?\d{1,2}(?:\s+(?:and|or)\s+(?:under|younger|below))?\b",
+        "", str(note or ""), flags=re.IGNORECASE,
+    ).strip()
+
+
+def _dd_toolkit_crowns_downgrade(text, percent, notes):
+    """"Yes" when the D2740 row says "Optional" or a Major Restorative note
+    about crowns mentions a downgrade / alternate benefit; "No" when the row
+    has a percentage or is not covered; "" when the row was not found.
+    """
+    optional = _dd_toolkit_code_optional(text, "D2740")
+    downgrade = re.compile(r"\bdowngrad|\balternat|\boption(?:al|ed)\b", re.IGNORECASE)
+    if optional or (percent and any(
+        re.search(r"\bcrowns?\b", note, re.IGNORECASE) and downgrade.search(note)
+        for note in notes or []
+    )):
+        return "Yes"
+    return "No" if percent else ""
+
+
+def _dd_toolkit_history_value(value):
+    """Office Visit answer without its leading "No": "No Payment was issued
+    on service date of 06/13/2026" gives "Payment was issued on ..."."""
+    return re.sub(r"^No\b[\s,.:-]*", "", str(value or "").strip(), flags=re.IGNORECASE)
 
 
 def _dd_toolkit_frequency_clause(note):
@@ -7099,11 +7154,11 @@ def _dd_toolkit_breakdown_page_indexes(ocr_pages):
     return set(indexes)
 
 
-def _dd_toolkit_code_percent(text, code):
-    """"%" column for a code row in Benefit Breakdown.
+def _dd_toolkit_code_rows(text, code):
+    """Benefit Breakdown rows of a code, each as the text after the code.
 
-    "DlllO Cleaning 100% NIA" gives "100%" for D1110; "D4381 Perio Not
-    Covered NIA" gives "Not Covered". The text layer garbles
+    "DlllO Cleaning 100% NIA" gives " Cleaning 100% NIA" for D1110. The
+    text layer garbles
     codes (1 -> l/I, 0 -> O) and sometimes prints table borders before them
     ("[D1351 I Sealant", "]D0120 I Oral Exam", "I D7140 I Extraction").
     """
@@ -7128,17 +7183,29 @@ def _dd_toolkit_code_percent(text, code):
         line for block in _dd_toolkit_benefit_breakdown_blocks(text)
         for line in block.splitlines()
     ]
-    for line in lines:
-        match = code_re.match(line)
-        if not match:
-            continue
-        percent = re.search(r"\b(\d{1,3})\s*%", line[match.end():])
+    matches = [(line, code_re.match(line)) for line in lines]
+    return [line[match.end():] for line, match in matches if match]
+
+
+def _dd_toolkit_code_percent(text, code):
+    """"%" column for a code row in Benefit Breakdown: "100%", or "Not
+    Covered" for "D4381 Perio Not Covered NIA"."""
+    for row in _dd_toolkit_code_rows(text, code):
+        percent = re.search(r"\b(\d{1,3})\s*%", row)
         if percent and int(percent.group(1)) <= 100:
             return f"{int(percent.group(1))}%"
-        if re.search(r"\bnot\s+covered\b", line[match.end():], re.IGNORECASE):
-            # "D4381 Perio Not Covered NIA"
+        if re.search(r"\bnot\s+covered\b", row, re.IGNORECASE):
             return "Not Covered"
     return ""
+
+
+def _dd_toolkit_code_optional(text, code):
+    """Whether the code's "%" column says "Optional" (an allowance for the
+    customary service is paid): "D2391 Resin Optional N/A"."""
+    return any(
+        re.search(r"\boptional\b", row, re.IGNORECASE)
+        for row in _dd_toolkit_code_rows(text, code)
+    )
 
 
 def _dd_toolkit_remaining(used, maximum):
@@ -7429,7 +7496,7 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     if fluoride:
         found["fluoride_d1206"] = fluoride
     if len(preventive_notes) >= 3:
-        found["fluoride_d1206_limitations"] = preventive_notes[2]
+        found["fluoride_d1206_limitations"] = _dd_toolkit_without_age(preventive_notes[2])
         fluoride_age = _dd_toolkit_note_age_limit(preventive_notes[2])
         if fluoride_age:
             found["age_limit_fluoride"] = fluoride_age
@@ -7497,27 +7564,19 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     fmd = _dd_toolkit_code_percent(text, "D4355")
     if fmd:
         found["fmd_d4355"] = fmd
-    # Limitations: frequency in the Preventive note starting "Prophylaxes
-    # (cleanings)", else "No info on web".
-    prophylaxis_notes = [
-        note for note in _dd_toolkit_section_notes(text, "Preventive")
-        if re.match(r"^Prophylax[ie]s\s*\(cleanings\)", note, re.IGNORECASE)
-    ]
-    if fmd or prophylaxis_notes:
-        fmd_frequency = _dd_toolkit_notes_frequency(prophylaxis_notes[:1])
-        found["fmd_d4355_limitations"] = (
-            "No info on web" if fmd_frequency == "No Frequency" else fmd_frequency
-        )
+    # Limitations: the carrier gives no D4355 frequency on the web. The
+    # "Prophylaxes (cleanings)" note is about cleanings, not D4355.
+    if fmd:
+        found["fmd_d4355_limitations"] = "No info on web"
     # D2740: "%" from the Major Restorative table; Limitations is the
     # table's last note.
     crown = _dd_toolkit_code_percent(text, "D2740")
     if crown:
         found["crown_d2740"] = crown
-    # Crowns Downgrade: Yes when the D2740 "%" column has a percentage,
-    # No when the row says otherwise (e.g. "Not Covered").
-    if crown:
-        found["crowns_downgrade"] = "Yes" if crown.endswith("%") else "No"
     major_notes = _dd_toolkit_section_notes(text, "Major Restorative")
+    crowns_downgrade = _dd_toolkit_crowns_downgrade(text, crown, major_notes)
+    if crowns_downgrade:
+        found["crowns_downgrade"] = crowns_downgrade
     if crown and major_notes:
         found["crown_d2740_limitations"] = major_notes[-1]
     # D2950: same table and rule as D2740.
@@ -7618,8 +7677,9 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
         ("fluoride", "fluoride"),
         ("pano_fmx", "full mouth x-rays"),
     ):
-        if office_visit.get(label):
-            found[key] = office_visit[label]
+        history = _dd_toolkit_history_value(office_visit.get(label))
+        if history:
+            found[key] = history
     # D7953: value after the code in the Coverages search results. The
     # carrier gives no frequency to TPA callers, so Limitations stays empty.
     bone_graft = _dd_toolkit_coverage_code_value(text, "D7953")
@@ -11451,7 +11511,18 @@ PAGE_TEMPLATE = """
                 } catch (err) {}
                 throw new Error(message);
             }
-            return res.blob();
+            const blob = await res.blob();
+            blob.fileName = responseFileName(res);
+            return blob;
+        }
+
+        // The server names the file (output_pdf_download_name).
+        function responseFileName(res) {
+            const header = res.headers.get('Content-Disposition') || '';
+            const encoded = /filename\\*=UTF-8''([^;]+)/i.exec(header);
+            if (encoded) return decodeURIComponent(encoded[1]);
+            const plain = /filename="?([^";]+)"?/i.exec(header);
+            return plain ? plain[1] : 'imagen-row.pdf';
         }
 
         function uploadPdfNameError(filename, patientName, payer) {
@@ -11866,24 +11937,7 @@ PAGE_TEMPLATE = """
             );
         }
 
-        function outputPdfName(variant) {
-            function part(id, dropHyphens) {
-                var input = document.getElementById(id);
-                var text = String(input && input.value || '')
-                    .replace(/[\\\\/:*?"<>|]/g, '')
-                    .replace(/\\s+/g, ' ')
-                    .trim();
-                if (dropHyphens) text = text.replace(/[-–—]/g, '');
-                return text;
-            }
-            var pieces = [part('patient_name'), part('pms_payer'), part('pms_patient_id', true)].filter(function (item) {
-                return item;
-            });
-            if (!pieces.length) return variant === 'ev' ? 'imagen-row-ev.pdf' : 'imagen-row.pdf';
-            return pieces.join('-') + (variant === 'ev' ? '-EV.pdf' : '-BV.pdf');
-        }
-
-        async function processForm(url, downloadName, loadingMessage, scope) {
+        async function processForm(url, loadingMessage, scope) {
             validationScope = scope || 'bv';
             if (!textFieldsAreFilled(validationScope)) {
                 rejectIncomplete(validationScope);
@@ -11902,7 +11956,7 @@ PAGE_TEMPLATE = """
                 const objectUrl = URL.createObjectURL(blob);
                 const link = document.createElement('a');
                 link.href = objectUrl;
-                link.download = downloadName;
+                link.download = blob.fileName;
                 document.body.appendChild(link);
                 link.click();
                 link.remove();
@@ -11917,10 +11971,10 @@ PAGE_TEMPLATE = """
 
         form.addEventListener('submit', function (event) {
             event.preventDefault();
-            processForm('/imagen-row/process', outputPdfName('bv'), 'Processing BV form…', 'bv');
+            processForm('/imagen-row/process', 'Processing BV form…', 'bv');
         });
         document.getElementById('process-ev-btn').addEventListener('click', function () {
-            processForm('/imagen-row/process-ev', outputPdfName('ev'), 'Processing EV form…', 'ev');
+            processForm('/imagen-row/process-ev', 'Processing EV form…', 'ev');
         });
 
         // Date Verified defaults to today in the user's own time zone (the
