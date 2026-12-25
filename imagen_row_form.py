@@ -8244,6 +8244,22 @@ def load_carrier_mappings(directory=None):
 class _MappedDocument:
     """Text, per-page words and lines of one uploaded PDF, for mapping rules."""
 
+    # The PDF's family members and which one is the link's patient ("" when
+    # not found). Set by find_member; only per-member rules use them.
+    members = ()
+    member = ""
+    procedure_blocks = None
+
+    def find_member(self, patient, table):
+        """Look up the patient {"name", "dob"} among the members in the
+        "table" {"after", "before"}. True when only the birthdate differs."""
+        patient = patient or {}
+        self.members = _mapped_members(self, table)
+        self.member, dob_differs = _mapped_find_member(
+            self.members, patient.get("name"), patient.get("dob")
+        )
+        return dob_differs
+
     def __init__(self, pdf_bytes, ocr=True):
         self.pdf_bytes = pdf_bytes
         text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
@@ -8284,6 +8300,8 @@ class _MappedDocument:
 _MAPPED_PICK_PATTERNS = {
     "percent": r"\b\d{1,3}\s*%",
     "money": r"\$\s*[\d,]+(?:\.\d+)?",
+    # Also "$.00", without a digit before the point.
+    "money_cents": r"\$\s*(?:\d[\d,]*)?\.\d{2}",
     "yes_no": r"\b(?:Yes|No)\b",
     "date": r"\b\d{1,2}/\d{1,2}/\d{2,4}\b",
     "na": r"\bN\s*/\s*A\b",
@@ -8349,12 +8367,15 @@ def _mapped_rule_table_row(doc, rule, values):
 
 def _mapped_rule_table_rows_where(doc, rule, values):
     """Names of the rows (between "after" and "before") whose picked token
-    equals "equals", joined with ", ". The name is the text before the
-    first token of type "name_until" (percent by default), cut at " - ".
+    equals "equals" (or differs from "not_equals"), joined with ", ". The
+    name is the text before the first token of type "name_until" (percent by
+    default), cut at " - ". "none" is the value when the table has rows but
+    no row qualifies; "prefix" goes before the names.
     """
     lines = doc.lines_after(rule.get("after"))
     before = rule.get("before")
     names = []
+    rows_seen = False
     for line in lines:
         if before and re.search(before, line, re.IGNORECASE):
             break
@@ -8364,13 +8385,20 @@ def _mapped_rule_table_rows_where(doc, rule, values):
             token = tokens[index]
         except IndexError:
             continue
-        if token.lower() != str(rule.get("equals", "")).lower():
+        rows_seen = True
+        if "not_equals" in rule:
+            if token.lower() == str(rule["not_equals"]).lower():
+                continue
+        elif token.lower() != str(rule.get("equals", "")).lower():
             continue
-        cut = re.search(_MAPPED_PICK_PATTERNS.get(rule.get("name_until", "percent")), line)
+        name_until = rule.get("name_until", "percent")
+        cut = re.search(_MAPPED_PICK_PATTERNS.get(name_until, name_until), line)
         name = (line[: cut.start()] if cut else line).split(" - ")[0].strip(" ,")
         if name:
             names.append(name)
-    return ", ".join(names)
+    if rows_seen and not names and "none" in rule:
+        return str(rule["none"])
+    return str(rule.get("prefix", "")) + ", ".join(names) if names else ""
 
 
 def _mapped_column_records(doc, columns, align="center", starts=None):
@@ -8595,6 +8623,267 @@ def _mapped_rule_switch(doc, rule, values):
     return str(rule.get("else", ""))
 
 
+def _mapped_name_tokens(name):
+    """"Doe, Jane A" / "JANE A DOE" -> ["jane", "a", "doe"]."""
+    text = str(name or "").strip()
+    if "," in text:
+        last, first = text.split(",", 1)
+        text = first + " " + last
+    return re.findall(r"[^\W\d_]+", re.sub(r"['’.]", "", text).casefold())
+
+
+def _mapped_member_records(lines, before=None):
+    """Rows of a per-member table as [{"name", "lines"}]. A row starts on
+    the line with the amounts; a long name goes on below it, up to
+    "Start <date>": "ROBIN $.00 ..." / "SAMPLE" / "Start 02/01/2021".
+    """
+    records = []
+    for line in lines:
+        if before and re.search(before, line, re.IGNORECASE):
+            break
+        first = re.search(_MAPPED_PICK_PATTERNS["money_cents"], line)
+        if first:
+            records.append({"name": line[:first.start()].strip(), "lines": [line], "open": True})
+        elif records:
+            record = records[-1]
+            if re.match(r"(?:Start|End)\b", line, re.IGNORECASE):
+                record["open"] = False
+            elif record["open"]:
+                record["name"] = (record["name"] + " " + line).strip()
+            record["lines"].append(line)
+    return records
+
+
+def _mapped_members(doc, table):
+    """[(name, birthdate)] of a family PDF. Names come from the per-member
+    table ("Name and Coverage Dates"), i.e. its rows with a Start date; the
+    birthdate from the "Birthdate" line under the same name, "" if none.
+    """
+    birthdates = {}
+    for name, line in zip(doc.lines, doc.lines[1:]):
+        match = re.match(r"Birthdate\s+(\d{1,2}/\d{1,2}/\d{4})\s*$", line, re.IGNORECASE)
+        if match:
+            birthdates.setdefault(name.casefold(), match.group(1))
+    return [
+        (record["name"], birthdates.get(record["name"].casefold(), ""))
+        for record in _mapped_member_records(doc.lines_after(table.get("after")), table.get("before"))
+        if any(re.match(r"Start\b", line, re.IGNORECASE) for line in record["lines"])
+    ]
+
+
+_NAME_SUFFIXES = {"jr", "sr", "ii", "iii", "iv"}
+
+
+def _mapped_same_person(patient_name, member_name):
+    """Whether the file name's "Last, First [Middle]" is the PDF's "FIRST
+    [M] LAST". Without a comma either order is accepted. Suffixes (Jr) are
+    ignored; middle names count only when both names have one.
+    """
+    member = [t for t in _mapped_name_tokens(member_name) if t not in _NAME_SUFFIXES]
+    wanted = [t for t in _mapped_name_tokens(patient_name) if t not in _NAME_SUFFIXES]
+    if len(member) < 2 or len(wanted) < 2:
+        return False
+    if "," in str(patient_name):
+        last = [
+            t for t in _mapped_name_tokens(str(patient_name).split(",", 1)[0])
+            if t not in _NAME_SUFFIXES
+        ]
+        orders = [wanted] if last and member[-len(last):] == last else []
+        last_size = len(last)
+    else:
+        orders = [wanted[i:] + wanted[:i] for i in range(len(wanted))]
+        last_size = 1
+    for order in orders:
+        if order[0] != member[0] or order[-1] != member[-1]:
+            continue
+        middle, other = order[1:-last_size], member[1:-last_size]
+        if not middle or not other or middle[0][0] == other[0][0]:
+            return True
+    return False
+
+
+def _mapped_find_member(members, patient_name, patient_dob):
+    """(name as printed, dob_differs) of the member who is the patient, or
+    ("", False). The name decides; the birthdate settles namesakes, and
+    accepts another first name (nickname) with the same last name.
+    """
+    dob = _format_mmddyyyy(patient_dob)
+    same_name = [m for m in members if _mapped_same_person(patient_name, m[0])]
+    if len(same_name) == 1:
+        name, birthdate = same_name[0]
+        return name, bool(dob and birthdate and _format_mmddyyyy(birthdate) != dob)
+    if not dob:
+        return "", False
+    if same_name:
+        candidates = same_name
+    else:
+        wanted = _mapped_name_tokens(patient_name)
+        candidates = [
+            m for m in members
+            if len(wanted) >= 2 and _mapped_name_tokens(m[0])[-1:] == wanted[-1:]
+        ]
+    same_dob = [m for m in candidates if _format_mmddyyyy(m[1]) == dob]
+    return (same_dob[0][0], False) if len(same_dob) == 1 else ("", False)
+
+
+def _mapped_rule_member_row(doc, rule, values):
+    """Token on the patient's row of a per-member table (after "after").
+    "pick" (money_cents by default) / "index" as in table_row; "row" reads a
+    fixed row (e.g. "FAMILY") instead of the patient's.
+    """
+    for record in _mapped_member_records(doc.lines_after(rule.get("after")), rule.get("before")):
+        if rule.get("row"):
+            wanted = re.match(rule["row"], record["name"], re.IGNORECASE)
+        else:
+            wanted = doc.member and record["name"] == doc.member
+        if wanted:
+            tokens = _mapped_row_tokens(" ".join(record["lines"]), rule.get("pick", "money_cents"))
+            index = int(rule.get("index", 0))
+            return tokens[index] if -len(tokens) <= index < len(tokens) else ""
+    return ""
+
+
+def _mapped_rule_member_section(doc, rule, values):
+    """"pattern" inside the patient's part of a section where each member's
+    name is a line of its own. "empty" is the value when the patient is
+    listed but the pattern is not found (e.g. "No History").
+    """
+    if not doc.member:
+        return ""
+    names = {name.casefold() for name, _birthdate in doc.members}
+    inside = []
+    listed = False
+    current = False
+    for line in doc.lines_after(rule.get("after")):
+        if rule.get("before") and re.search(rule["before"], line, re.IGNORECASE):
+            break
+        if line.casefold() in names:
+            current = line.casefold() == doc.member.casefold()
+            listed = listed or current
+        elif current:
+            inside.append(line)
+    if not listed:
+        return ""
+    match = re.search(rule["pattern"], "\n".join(inside), re.IGNORECASE | re.MULTILINE)
+    return match.group(1).strip() if match else str(rule.get("empty", ""))
+
+
+def _mapped_rule_remaining(doc, rule, values):
+    """Field "of" (e.g. "F6") minus the amount read by rule "less", never
+    below $0.00. A maximum that is not an amount ("None") is returned as is.
+    """
+    key = IMAGEN_F_FIELD_KEYS.get(_mapped_field_number(rule["of"]), "")
+    total = str(values.get(key, "") or "").strip()
+    amount = r"\d[\d,]*(?:\.\d+)?|\.\d+"
+    limit = re.search(amount, total)
+    if not limit:
+        return total
+    less = rule["less"]
+    used = re.search(amount, _MAPPED_RULES[less["type"]](doc, less, values))
+    if not used:
+        return ""
+    left = Decimal(limit.group(0).replace(",", "")) - Decimal(used.group(0).replace(",", ""))
+    return "$%.2f" % max(left, Decimal(0))
+
+
+def _mapped_procedure_blocks(doc):
+    """{code: [{"type", "percents", "comment", "covered"}]} from "Procedure
+    Code Search" pages: a "00120 - Name" heading, column headings, then a
+    row "00120 | Non-Ortho | 80% | 80% | 80% | comment" whose long cells
+    wrap above and below the code. Codes are keyed as printed.
+    """
+    if doc.procedure_blocks is not None:
+        return doc.procedure_blocks
+    blocks = {}
+
+    def close(rows, code_row):
+        if code_row is None:
+            return
+        code = str(code_row[0]["text"])
+        percents = [w for w in code_row if re.search(r"\d%$", str(w["text"]))][:3]
+        words = [w for row in rows for w in row]
+        if percents:
+            type_end, comment_start = float(percents[0]["x0"]), float(percents[-1]["x1"])
+        else:
+            type_end = comment_start = float(code_row[0]["x1"]) + 60
+        kind = " ".join(str(w["text"]) for w in words if float(w["x0"]) < max(type_end, 100))
+        comment = " ".join(str(w["text"]) for w in words if float(w["x0"]) > comment_start)
+        line = " ".join(str(w["text"]) for w in code_row)
+        blocks.setdefault(code, []).append({
+            "type": "Non-Ortho" if re.search(r"\bNon-", kind) else "Ortho",
+            "percents": [re.search(r"\d{1,3}%$", str(w["text"])).group(0) for w in percents],
+            "comment": comment.strip(),
+            "covered": not re.search(r"\bnot a covered\b", line, re.IGNORECASE),
+        })
+
+    for words in doc.pages:
+        rows, code_row, reading = [], None, False
+        for row in _cluster_word_rows(words):
+            row = sorted(row, key=lambda w: float(w["x0"]))
+            texts = [str(w["text"]) for w in row]
+            line = " ".join(texts)
+            is_code = bool(re.fullmatch(r"D?\d{4,5}", texts[0]))
+            heading = is_code and len(texts) > 1 and texts[1].startswith("-")
+            if heading or re.match(r"(?:https?:|©|Code Search\b)", line):
+                close(rows, code_row)
+                rows, code_row, reading = [], None, False
+            elif re.search(r"\bComments$", line) or line in ("PPO Premier", "Network"):
+                # Column headings: the row's cells start below them.
+                close(rows, code_row)
+                rows, code_row, reading = [], None, True
+            elif reading:
+                rows.append(row)
+                if is_code:
+                    code_row = row
+        close(rows, code_row)
+    doc.procedure_blocks = blocks
+    return blocks
+
+
+_MAPPED_FREQUENCY_SENTENCE = re.compile(
+    r"\bin an? (?:benefit|calendar) year\b|\b(?:year|month|week|day) intervals?\b"
+    r"|\bper (?:lifetime|year|\d+)\b|\b(?:once|twice|\d+ times?)\b|\bon same day\b"
+    r"|\blimited to \w+ placement\b",
+    re.IGNORECASE,
+)
+
+
+def _mapped_rule_procedure(doc, rule, values):
+    """Procedure code(s) on "Procedure Code Search" pages. "part":
+    "percent" (network column "index", 0 = first), "comment" (whole text)
+    or "frequency" (only the comment's frequency sentences, "No Frequency"
+    when it has none). "prefer" is the row used when a code has both a
+    "Non-Ortho" and an "Ortho" row. A code that is not printed gives "";
+    codes with different values give "D1110-100%, D1120-80%".
+    """
+    part = rule.get("part", "percent")
+    results = []
+    for code in rule.get("codes") or [rule["code"]]:
+        digits = re.sub(r"\D", "", str(code))
+        blocks = _mapped_procedure_blocks(doc)
+        rows = blocks.get("0" + digits) or blocks.get("D" + digits) or []
+        prefer = str(rule.get("prefer", "Non-Ortho"))
+        row = next((r for r in rows if r["type"] == prefer), rows[0] if rows else None)
+        if row is None:
+            value = ""
+        elif not row["covered"]:
+            value = "Not Covered"
+        elif part == "percent":
+            index = int(rule.get("index", 0))
+            value = row["percents"][index] if index < len(row["percents"]) else ""
+        elif part == "comment":
+            value = row["comment"]
+        else:
+            sentences = re.split(r"(?<=\.)\s+", row["comment"])
+            value = " ".join(s for s in sentences if _MAPPED_FREQUENCY_SENTENCE.search(s))
+            value = value.rstrip(".") or "No Frequency"
+        results.append((code, value))
+    distinct = {value for _code, value in results if value}
+    if len(distinct) <= 1:
+        return next(iter(distinct), "")
+    return ", ".join(f"{code}-{value}" for code, value in results if value)
+
+
 _MAPPED_RULES = {
     "label": _mapped_rule_label,
     "regex": _mapped_rule_regex,
@@ -8606,6 +8895,10 @@ _MAPPED_RULES = {
     "fixed": _mapped_rule_fixed,
     "switch": _mapped_rule_switch,
     "waiting_from_dates": _mapped_rule_waiting_from_dates,
+    "member_row": _mapped_rule_member_row,
+    "member_section": _mapped_rule_member_section,
+    "remaining": _mapped_rule_remaining,
+    "procedure": _mapped_rule_procedure,
 }
 
 
@@ -8636,7 +8929,7 @@ def _mapped_frequency(note):
 def _mapped_apply_post(value, rule, values=None):
     """Post steps on a rule's value, in this order: bullet (+ bullet_next),
     frequency, extract (+ template), contains_map / else, times_field,
-    money, map, template, found / missing, default.
+    add, money, map, template, found / missing, default.
     """
     value = str(value or "").strip()
     if value and rule.get("bullet"):
@@ -8682,6 +8975,8 @@ def _mapped_apply_post(value, rule, values=None):
             )
         else:
             value = ""
+    if value and rule.get("add") and re.fullmatch(r"\d+", value):
+        value = str(int(value) + int(rule["add"]))
     if value and rule.get("money"):
         value = _mapped_money(value)
     if value and rule.get("map"):
@@ -8725,6 +9020,27 @@ def normalize_network_status(values, source):
     return values
 
 
+PATIENT_NOT_IN_PDF_NOTICE = (
+    "{name} (name from the file name) was not found under Name and Coverage Dates "
+    "in this PDF, so effective date, remaining amounts and history were left empty. "
+    "Check that this is the right PDF."
+)
+PATIENT_DOB_DIFFERS_NOTICE = (
+    "Filled for {name}, but the Patient DOB in the form is different from the "
+    "birthdate in this PDF. Check that this is the same person."
+)
+
+
+def patient_from_upload(filename, form_name, form_dob):
+    """{"name", "dob"} of the patient to look up in a family PDF. The name
+    is the part of "<Patient Name> - <Payer>.pdf" before the dash; a file
+    name without one falls back to the form's name, then the whole name."""
+    stem = re.sub(r"\.pdf$", "", str(filename or "").strip(), flags=re.IGNORECASE)
+    parts = re.split(r"\s+-\s*|\s*-\s+", stem, maxsplit=1)
+    name = parts[0].strip() if len(parts) > 1 else ""
+    return {"name": name or str(form_name or "").strip() or stem, "dob": form_dob}
+
+
 def mapped_source_needs_network(source):
     """Whether a mapped source reads In- or Out-of-network values, so
     Provider Network Status must say In or Out before the upload."""
@@ -8741,14 +9057,23 @@ def _mapped_rule_for_network(rule, network):
     return merged
 
 
-def extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping, network=""):
+def extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping, network="", patient=None):
     """(text, found) for a mapped source; same shape as the other readers.
 
     Fields run in F-number order, so a "switch" can read a lower field.
     "network" ("in" / "out") picks each rule's "network" override.
+    "patient" ({"name", "dob"}) picks the member of a "family_pdf" source.
     """
     doc = _MappedDocument(pdf_bytes, ocr=mapping.get("ocr", True))
     found = {"_plan_notes": []}
+    if mapping.get("family_pdf"):
+        dob_differs = doc.find_member(patient, mapping["family_pdf"])
+        if dob_differs:
+            found["_patient_notice"] = PATIENT_DOB_DIFFERS_NOTICE.format(name=doc.member)
+        if not doc.member:
+            found["_patient_notice"] = PATIENT_NOT_IN_PDF_NOTICE.format(
+                name=(patient or {}).get("name") or "The patient"
+            )
     fields = mapping.get("fields") or {}
     ordered = sorted(
         (number, rule)
@@ -8800,9 +9125,10 @@ def mapped_ev_field_keys(mapping):
     return tuple(key for key in EV_FORM_FIELD_KEYS if key not in skip)
 
 
-def pdf_reader_for_source(source, network=""):
+def pdf_reader_for_source(source, network="", patient=None):
     """Extractor for the selected PDF source dropdown value. "network"
-    ("in" / "out") is used by mapped sources that read by network."""
+    ("in" / "out") is used by mapped sources that read by network, "patient"
+    ({"name", "dob"}) by mapped sources whose PDF lists the whole family."""
     if source == PDF_SOURCE_METLIFE:
         return extract_metlife_fields_from_pdf_bytes
     if source == PDF_SOURCE_DD_INS:
@@ -8811,7 +9137,9 @@ def pdf_reader_for_source(source, network=""):
         return extract_dd_toolkit_fields_from_pdf_bytes
     mapping = mapped_pdf_source(source)
     if mapping:
-        return lambda pdf_bytes: extract_mapped_fields_from_pdf_bytes(pdf_bytes, mapping, network)
+        return lambda pdf_bytes: extract_mapped_fields_from_pdf_bytes(
+            pdf_bytes, mapping, network, patient
+        )
     return extract_fields_from_pdf_bytes
 
 
@@ -10803,6 +11131,7 @@ PAGE_TEMPLATE = """
                                 <p id="pdf-network-warning" class="pdf-network-warning" role="alert" hidden>
                                     Fill Provider Network Status with In or Out to upload the PDF.
                                 </p>
+                                <p id="pdf-patient-note" class="pdf-network-warning" role="alert" hidden></p>
                             </div>
                         </div>
                     </div>
@@ -11198,6 +11527,14 @@ PAGE_TEMPLATE = """
             note.hidden = !text;
         }
 
+        // Family PDFs (DD WI): the file name's patient is not in the PDF.
+        function setPatientNote(message) {
+            const note = document.getElementById('pdf-patient-note');
+            if (!note) return;
+            note.textContent = message || '';
+            note.hidden = !message;
+        }
+
         async function fillFromUploadedPdf(force) {
             const pdfInput = document.getElementById('pdf');
             if (!pdfInput.files.length) {
@@ -11248,6 +11585,7 @@ PAGE_TEMPLATE = """
                 });
                 renderPlanNoteFields(payload.plan_notes || []);
                 setPayerPdfNote(payload.pms_payer_notice || '');
+                setPatientNote(payload.patient_notice || '');
                 updateProcessButton();
                 lastReadPdfKey = pdfKey;
                 lastReadNetwork = currentNetwork();
@@ -11262,6 +11600,7 @@ PAGE_TEMPLATE = """
 
         async function fillUploadedPdfNow() {
             const pdfInput = document.getElementById('pdf');
+            setPatientNote('');
             if (!pdfInput.files.length) {
                 renderPlanNoteFields([]);
                 clearFieldValidation();
@@ -11339,6 +11678,7 @@ PAGE_TEMPLATE = """
             });
             syncManualFields();
             setPayerPdfNote('');
+            setPatientNote('');
             const graftSource = document.getElementById('bone_graft_d7953_source');
             if (graftSource) graftSource.value = '';
             renderPlanNoteFields([]);
