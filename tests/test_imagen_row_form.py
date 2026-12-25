@@ -4044,6 +4044,178 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(draft.note_rule("No Freq info on web."), {"type": "fixed", "value": "No info on web"})
         self.assertIsNone(draft.note_rule(""))
 
+    PRINCIPAL_TEXT = (
+        "Eligibility and Benefits for Member ID: 111222333\n"
+        "Employer Number: 7654321 Patient: PAT SAMPLE\n"
+        "Employer: EXAMPLE CO LLC Age: 23\n"
+        "Member Name: ROBIN SAMPLE Effective Date: 02/01/2024\n"
+        "Benefit Period: Calendar Year\n"
+        "participating Dentists. Dentists: Call 800-555-0100 to check\n"
+        "Missing Tooth Clause A missing tooth clause does not apply.\n"
+        "* Orthodontic treatment is covered only for dependent children if the "
+        "bands/appliances were placed prior to age 19.\n"
+        "Coordination of Benefits are determined by the Standard/Birthday Rule as defined by NAIC.\n"
+        "Please mail claims and predeterminations to: Example Life Insurance Company, "
+        "PO Box 1, Anytown, IA 50000-0001.\n"
+        "Claims may be submitted electronically to: Example Life using Payor ID# 12345.\n"
+    )
+
+    @staticmethod
+    def _principal_grid(title, deductible, percents, waiting=("None", None, None, None)):
+        # None = merged into the cell on the left, as pdfplumber gives it.
+        return [
+            [title, None, None, None, None],
+            ["Benefits as of\n01/02/2026", "Preventive", "Basic", "Major", "* Orthodontia"],
+            ["Waiting Period", *waiting],
+            [
+                "Calendar Year Maximum",
+                "Maximum: $1500.00\nRemaining: $900.00\nRollover Amount Remaining: $5.00*",
+                None, None, "Lifetime Max:\n$1000.00\nRemaining:\n$400.00",
+            ],
+            [
+                "Calendar Year Individual\nDeductible", "Deductible: $0.00\nRemaining: $0.00",
+                f"Deductible: {deductible}\nRemaining: $10.00", None,
+                "Deductible: $0.00\nRemaining: $0.00",
+            ],
+            [
+                "Family Deductible", "Deductible: $0.00\nRemaining: $0.00",
+                "Deductible: $150.00\nRemaining: $100.00", None,
+                "Deductible: $0.00\nRemaining: $0.00",
+            ],
+            ["Policy Pays", *percents],
+        ]
+
+    @staticmethod
+    def _principal_block(name, details, history="No History", info=""):
+        return [
+            [name, "Benefit Plan Details", "History", "Eligibility"],
+            [None, details, history, "Eligible"],
+            [None, "Additional Information\n" + info, None, None],
+        ]
+
+    def _principal_read(self, network="in", tables=None):
+        doc = self._mapped_doc(self.PRINCIPAL_TEXT)
+        block = self._principal_block
+        doc._tables = tables or [
+            self._principal_grid("In Network PPO Benefits", "$50.00", ["100%", "80%", "50%", "45%"]),
+            self._principal_grid("Out Of Network Benefits", "$75.00", ["90%", "70%", "40%", "35%"]),
+            block(
+                "Examinations\nD0120, D0150",
+                "Unit: Preventive\nFrequency: 2 Examination(s) per calendar\nyear.",
+                "01/05/2025\n03/04/2026",
+            ),
+            block("Limited Oral\nD0140", "Unit: Basic\nFrequency: None", "02/03/2026"),
+            block("Full Mouth/Panoramic\nD0210, D0330", "Unit: Preventive\nFrequency: 1 per 36 months"),
+            block(
+                "Prophylaxis\nD1110, D1120",
+                "Unit: Preventive\nFrequency: 2 Cleaning(s) per calendar year. Both apply.",
+            ),
+            block(
+                "Periodontal\nMaintenance\nD4910",
+                "Unit: Preventive\nFrequency: 2 Cleaning(s) per calendar year. Both\nroutine cleaning "
+                "(D1110/D1120) and periodontal cleaning (D4910) apply towards the 2",
+            ),
+            block(
+                "Sealants\nD1351, D1353", "Unit: Preventive\nFrequency: 1 per 36 months",
+                info="Considered only for dependent children under age 16\n"
+                "Applicable only to first and second permanent molars.",
+            ),
+            block(
+                "Fillings\nD2140, D2391", "Unit: Basic\nFrequency: 24 month replacement",
+                info="Composites are considered at an amalgam rate for posterior teeth",
+            ),
+            block(
+                "Crowns\nD2740", "Unit: Major\nFrequency: 60 months",
+                info="Covered services are paid on seat date",
+            ),
+            [
+                ["Extractions\nD7140, D7210", "Benefit Plan Details", "Eligibility"],
+                [None, "Unit: Basic", "Eligible"],
+            ],
+            [["Occlusal Guard\nD9944, D9945", "Not Covered"]],
+            [["Non Covered\nD4381, D9230", "Not Covered"],
+             [None, "Additional Information\nThis list names D6010 too."]],
+        ]
+        with mock.patch.object(imagen_row_form, "_MappedDocument", return_value=doc):
+            return imagen_row_form.extract_mapped_fields_from_pdf_bytes(
+                b"", imagen_row_form.CARRIER_MAPPINGS["principal"], network
+            )[1]
+
+    def test_principal_plan_fields(self):
+        found = self._principal_read()
+        for key, value in {
+            "group_name": "EXAMPLE CO LLC", "group_number": "7654321",
+            "effective_date_of_plan": "02/01/2024", "calendar_or_fiscal_year": "01/01 - 12/31",
+            "annual_max_amount": "$1500.00", "annual_max_remaining": "$900.00",
+            "individual_deductible": "$50.00", "individual_deductible_met": "$10.00",
+            "family_deductible": "$150.00", "family_deductible_met": "$100.00",
+            "deductible_applies_to": "Basic, Major", "preventative_subject_to_annual_max": "Yes",
+            "missing_tooth_clause": "No MTC", "waiting_periods": "No",
+            "coordination_of_benefits": "Standard/Birthday Rule",
+            "orthodontics_coverage": "45%",
+            "ortho_age_limits": "Orthodontic treatment is covered only for dependent children "
+            "if the bands/appliances were placed prior to age 19",
+            "ortho_lifetime_max": "$1000.00", "ortho_ltm_remaining": "$400.00",
+            "ortho_deductible": "No Ded", "payer_id": "12345",
+            "insurance_mailing_address": "PO Box 1, Anytown, IA 50000-0001",
+            "insurance_company_phone": "Example Life Insurance Company / 800-555-0100",
+            "_override_pms_subscriber_id": "111222333",
+        }.items():
+            self.assertEqual(found.get(key), value, key)
+
+    def test_principal_service_blocks(self):
+        found = self._principal_read()
+        for key, value in {
+            "periodic_exams": "100%",
+            "periodic_exams_limitations": "2 Examination(s) per calendar year",
+            "limited_exams": "80%", "limited_exams_limitations": "No Frequency",
+            "fmx_pano_shared_freq": "Yes",
+            "prophy_limitations": "2 Cleaning(s) per calendar year",
+            "frequency_d4910_d1110": "Yes",
+            "age_limit_sealants": "Considered only for dependent children under age 16",
+            "perm_molars_only": "Yes",
+            "downgrades_posterior_composites": "Yes",
+            "crown_d2740": "50%", "crowns_downgrade": "No", "paid_at_prep_or_seat": "Seat Date",
+            # No Frequency line in the block.
+            "surgical_extraction_d7210": "80%",
+            "surgical_extraction_d7210_limitations": "No Frequency",
+            "nightguard_d9944": "Not Covered", "nightguard_d9944_limitations": "Not Covered",
+            "arestin_d4381": "Not Covered",
+            "exam": "03/04/2026, 02/03/2026, 01/05/2025", "prophy": "No History",
+        }.items():
+            self.assertEqual(found.get(key), value, key)
+        # Codes that are not printed in a block's own code list stay empty.
+        self.assertNotIn("implant_d6010", found)
+        self.assertNotIn("denture_d5110", found)
+
+    def test_principal_out_of_network_uses_the_second_table(self):
+        found = self._principal_read("out")
+        self.assertEqual(found["individual_deductible"], "$75.00")
+        self.assertEqual(found["periodic_exams"], "90%")
+        self.assertEqual(found["limited_exams"], "70%")
+        self.assertEqual(found["crown_d2740"], "40%")
+        self.assertEqual(found["orthodontics_coverage"], "35%")
+
+    def test_principal_waiting_period_per_column(self):
+        found = self._principal_read(tables=[self._principal_grid(
+            "In Network PPO Benefits", "$0.00", ["100%", "80%", "50%", "50%"],
+            waiting=("None", "None", "12 months", "None"),
+        )])
+        self.assertEqual(found["waiting_periods"], "Yes - Major 12 months")
+        self.assertEqual(found["deductible_applies_to"], "None")
+
+    def test_principal_asks_for_the_network_before_the_upload(self):
+        response = self.client.post(
+            "/imagen-row/extract-pdf",
+            data={
+                "pdf_source": "principal",
+                "pdf": (io.BytesIO(b"%PDF-1.4"), "Sample, Pat - Principal.pdf"),
+            },
+            content_type="multipart/form-data",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("In or Out", response.get_json()["error"])
+
     def test_mapped_sources_are_registered(self):
         self.assertIn("dd_il", imagen_row_form.CARRIER_MAPPINGS)
         self.assertIn(("dd_il", "DD IL"), imagen_row_form.PDF_SOURCE_CHOICES)
@@ -4055,7 +4227,10 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertIn(("dd_wi", "DD WI"), imagen_row_form.PDF_SOURCE_CHOICES)
         self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS.get("dd_wi"), "DD WI")
         self.assertFalse(imagen_row_form.mapped_source_needs_network("dd_wi"))
-        for source in ("dd_il", "guardian", "dd_wi"):
+        self.assertIn(("principal", "Principal"), imagen_row_form.PDF_SOURCE_CHOICES)
+        self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS.get("principal"), "Principal")
+        self.assertTrue(imagen_row_form.mapped_source_needs_network("principal"))
+        for source in ("dd_il", "guardian", "dd_wi", "principal"):
             for name, rule in imagen_row_form.CARRIER_MAPPINGS[source]["fields"].items():
                 self.assertIn(imagen_row_form._mapped_field_number(name), imagen_row_form.IMAGEN_F_FIELD_KEYS, name)
                 self.assertIn(rule["type"], imagen_row_form._MAPPED_RULES, name)

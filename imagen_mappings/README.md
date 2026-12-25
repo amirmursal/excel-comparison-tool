@@ -22,7 +22,7 @@ F-number → form field table is `IMAGEN_F_FIELD_KEYS` in `imagen_row_form.py`.
 `source` (dropdown value), `label` (dropdown text), `payer` ((PMS) Payer),
 `ev_skip` (EV fields not required, e.g. `["plan_id"]`), `ocr` (OCR
 image-only pages), `family_pdf` (`after` / `before` of the per-member table; the PDF lists the whole family: the
-patient in the file name picks the member), `output_note` (optional line under the output PDF table).
+patient in the file name picks the member), `network_from_status` (Provider Network Status must say In or Out before the upload; each rule's `network.out` override is used for Out), `output_note` (optional line under the output PDF table).
 
 ## Rule types
 
@@ -41,6 +41,8 @@ patient in the file name picks the member), `output_note` (optional line under t
 | `procedure` | "Procedure Code Search" pages (`00120 - Name`, then a row of percents and a comment): `code` / `codes`; `part` `percent` (`index` = network column), `comment` or `frequency`; `prefer` `Non-Ortho` (default) or `Ortho`. Empty when the code is not printed |
 | `member_row` | the patient's row of a per-member table: `after`, `before`, `pick`, `index`; `row` reads a fixed row such as `FAMILY` |
 | `member_section` | `pattern` inside the patient's part of a section: `after`, `before`; `empty` when listed but blank |
+| `grid` | ruled table: `title`, `row`, `column` (regexes), `pattern` (group 1) picks part of the cell; merged cells count for every column they span. `columns` + `not_equals` lists the columns that differ (`none`, `prefix`, `with_value`) |
+| `service_block` | ruled block per service with the codes in its first cell: `code` / `codes`; `part` `percent` (F14 / F15 / F16 for the block's Unit), `frequency`, `info` (`line` picks one of its lines), `history` or `shared`. Empty when the code is not printed |
 | `remaining` | field `of` (`"F6"`) minus the amount read by rule `less`, never below `$0.00` |
 
 ## Post steps (any rule)

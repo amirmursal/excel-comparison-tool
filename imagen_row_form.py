@@ -8550,6 +8550,18 @@ class _MappedDocument:
     members = ()
     member = ""
     procedure_blocks = None
+    _tables = None
+
+    @property
+    def tables(self):
+        """Ruled tables of all pages, read once: [[[cell text]]]. A cell
+        merged into the one on its left (or above it) is None."""
+        if self._tables is None:
+            import pdfplumber
+
+            with pdfplumber.open(io.BytesIO(self.pdf_bytes)) as pdf:
+                self._tables = [table for page in pdf.pages for table in page.extract_tables()]
+        return self._tables
 
     def find_member(self, patient, table):
         """Look up the patient {"name", "dob"} among the members in the
@@ -9185,6 +9197,149 @@ def _mapped_rule_procedure(doc, rule, values):
     return ", ".join(f"{code}-{value}" for code, value in results if value)
 
 
+def _mapped_grid(doc, title):
+    """(column names, rows) of the ruled table whose first row is "title"
+    (regex): a title row, a row of column names, then rows with a label in
+    the first cell. Merged cells get the text of the cell they belong to.
+    """
+    for table in doc.tables:
+        if len(table) < 3 or not re.match(title, str(table[0][0] or "").strip(), re.IGNORECASE):
+            continue
+        rows = []
+        for row in table[1:]:
+            cells = []
+            for cell in row:
+                merged = cell is None and cells
+                cells.append(cells[-1] if merged else " ".join(str(cell or "").split()))
+            rows.append(cells)
+        return rows[0], rows[1:]
+    return [], []
+
+
+def _mapped_rule_grid(doc, rule, values):
+    """Cell of a ruled table: "title", "row" and "column" are regexes;
+    "pattern" (group 1) picks part of the cell. With "columns" (a list)
+    instead of "column": the names of the columns whose value differs from
+    "not_equals", joined with ", " ("none" when no column does, "prefix"
+    before the names, "with_value" adds each value after its name).
+    """
+    names, rows = _mapped_grid(doc, rule["title"])
+    cells = next((r for r in rows if re.match(rule["row"], r[0], re.IGNORECASE)), None)
+    if cells is None:
+        return ""
+
+    def cell(column):
+        for name, text in zip(names[1:], cells[1:]):
+            if re.search(column, name, re.IGNORECASE):
+                match = re.search(rule.get("pattern", r"(.*)"), text, re.IGNORECASE)
+                return match.group(1).strip() if match else ""
+        return ""
+
+    if "columns" not in rule:
+        return cell(rule["column"])
+    read = [(column, cell(column)) for column in rule["columns"]]
+    read = [(column, value) for column, value in read if value]
+    if not read:
+        return ""
+    picked = [
+        f"{column} {value}" if rule.get("with_value") else column
+        for column, value in read
+        if value.lower() != str(rule["not_equals"]).lower()
+    ]
+    if not picked:
+        return str(rule.get("none", ""))
+    return str(rule.get("prefix", "")) + ", ".join(picked)
+
+
+# Benefit class ("Unit") of a service block -> field with that class's percent.
+_MAPPED_UNIT_FIELDS = {"preventive": "F14", "basic": "F15", "major": "F16"}
+
+
+def _mapped_service_block(doc, code):
+    """{"details", "history", "info"} of the ruled block that lists a code
+    in its first cell, or None:
+
+        Sealants       | Benefit Plan Details      | History    | Eligibility
+        D1351, D1353   | Unit: ... Frequency: ...  | No History | Not Eligible
+                       | Additional Information ...
+
+    A block that is not covered prints "Not Covered" as its details.
+    """
+    for table in doc.tables:
+        if len(table[0]) < 2 or not re.search(rf"\b{re.escape(code)}\b", str(table[0][0] or "")):
+            continue
+        block = {"details": "", "history": "", "info": ""}
+        header = [str(cell or "").strip().lower() for cell in table[0]]
+        for row in table[0 if header[1] == "not covered" else 1:]:
+            text = str(row[1] or "").strip()
+            if text.lower().startswith("additional information"):
+                block["info"] = text[len("additional information"):].strip()
+            elif not block["details"]:
+                block["details"] = " ".join(text.split())
+                if "history" in header:
+                    block["history"] = str(row[header.index("history")] or "").strip()
+        return block
+    return None
+
+
+def _mapped_rule_service_block(doc, rule, values):
+    """Procedure code(s) in ruled service blocks. "part": "percent" (that of
+    the block's Unit, from F14 / F15 / F16), "frequency" ("No Frequency"
+    when none is printed), "info" (Additional Information; "line" is a regex
+    that picks its first matching line), "history" (dates
+    newest first, else as printed) or "shared" (Yes when one block lists all
+    the codes). A block that is not covered gives "Not Covered", a code that
+    is not printed gives "". Different values give "D1110-100%, D1120-80%".
+    """
+    part = rule.get("part", "percent")
+    codes = rule.get("codes") or [rule["code"]]
+    results = []
+    for code in codes:
+        block = _mapped_service_block(doc, code)
+        if block is None:
+            continue
+        details = block["details"]
+        if part == "history":
+            value = block["history"]
+        elif re.match(r"not\s+covered\b", details, re.IGNORECASE):
+            value = "Not Covered"
+        elif part == "percent":
+            unit = re.search(r"\bUnit:\s*(\w+)", details, re.IGNORECASE)
+            field = _MAPPED_UNIT_FIELDS.get(unit.group(1).lower()) if unit else None
+            value = values.get(IMAGEN_F_FIELD_KEYS.get(_mapped_field_number(field)), "")
+        elif part == "info":
+            lines = block["info"].splitlines()
+            if rule.get("line"):
+                lines = [n for n in lines if re.search(rule["line"], n, re.IGNORECASE)][:1]
+            value = " ".join(" ".join(lines).split())
+        elif part == "shared":
+            value = str(all(_mapped_service_block(doc, other) == block for other in codes))
+        else:
+            frequency = re.search(r"\bFrequency:\s*(.+)$", details, re.IGNORECASE)
+            value = frequency.group(1).strip().rstrip(".") if frequency else "None"
+            value = "No Frequency" if value.lower() == "none" else value
+        results.append((code, value))
+    if part == "shared":
+        return {"True": "Yes", "False": "No"}.get(results[0][1], "") if results else ""
+    if part == "history":
+        return _mapped_block_history([value for _code, value in results if value])
+    distinct = {value for _code, value in results if value}
+    if len(distinct) <= 1:
+        return next(iter(distinct), "")
+    return ", ".join(f"{code}-{value}" for code, value in results if value)
+
+
+def _mapped_block_history(cells):
+    """Dates in History cells, newest first; their text when there are none."""
+    dates = {
+        (int(year), int(month), int(day))
+        for month, day, year in re.findall(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", " ".join(cells))
+    }
+    if dates:
+        return ", ".join(f"{m:02d}/{d:02d}/{y}" for y, m, d in sorted(dates, reverse=True))
+    return "; ".join(dict.fromkeys(" ".join(cell.split()) for cell in cells))
+
+
 _MAPPED_RULES = {
     "label": _mapped_rule_label,
     "regex": _mapped_rule_regex,
@@ -9200,6 +9355,8 @@ _MAPPED_RULES = {
     "member_section": _mapped_rule_member_section,
     "remaining": _mapped_rule_remaining,
     "procedure": _mapped_rule_procedure,
+    "grid": _mapped_rule_grid,
+    "service_block": _mapped_rule_service_block,
 }
 
 
@@ -9310,7 +9467,7 @@ NETWORK_STATUS_LABELS = {"in": "In-Network", "out": "Out-of-Network"}
 
 
 def normalize_network_status(values, source):
-    """For sources that read by network (Guardian), Provider Network
+    """For sources that read by network (Guardian, Principal), Provider Network
     Status typed as any In / Out variant becomes "In-Network" /
     "Out-of-Network". Other text and other sources are left as typed."""
     if not mapped_source_needs_network(source):
@@ -11482,7 +11639,7 @@ PAGE_TEMPLATE = """
         // (OCR of a scanned PDF takes tens of seconds).
         let lastReadPdfKey = null;
         let lastReadPlanNotes = [];
-        // Sources that read In- or Out-of-network values (Guardian): the
+        // Sources that read In- or Out-of-network values (Guardian, Principal): the
         // upload waits for In / Out in Provider Network Status.
         const networkPdfSources = new Set({{ network_pdf_sources | tojson }});
         let lastReadNetwork = '';
