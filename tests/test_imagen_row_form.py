@@ -3824,6 +3824,204 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("In or Out", response.get_json()["error"])
 
+    # Made-up family in the layout of a DD WI benefits summary.
+    DD_WI_TEXT = (
+        "Electronic Claims Payer ID: 11111 Sampletown WI 50000\n"
+        "Subscriber Name: PAT Q SAMPLE Group Number:123-456\n"
+        "Coverage Type: Family Group Name: EXAMPLE CO\n"
+        "Satisfied Used Used Used Used Satisfied\n"
+        "PAT Q SAMPLE $10.00 $100.50 $.00 $.00 $.00 $.00\n"
+        "Start 01/01/2020\n"
+        "End / /\n"
+        "ROBIN $.00 $1,200.00 $.00 $2,000.00 $.00 $.00\n"
+        "SAMPLE\n"
+        "Start 02/01/2021\n"
+        "End / /\n"
+        "FAMILY $30.00 $1,300.50 $.00 $.00 $.00 $.00\n"
+        "DEDUCTIBLES &\n"
+        "MAXIMUMS\n"
+        "Age Limits\n"
+        "PAT Q SAMPLE\nBirthdate 03/04/1980\n"
+        "ROBIN SAMPLE\nBirthdate 05/06/2012\n"
+        "Dependent Orthodontic Age: 25/25\n"
+        "Maximums and Deductibles\n"
+        "Annual Maximums $1,500.00 $1,400.00 $1,000.00\n"
+        "Annual Deductibles $50.00 $50.00 $50.00\n"
+        "Ortho Lifetime Maximums $1,500.00 $1,500.00 $1,500.00\n"
+        "Annual Family Deductibles None None None\n"
+        "(Sample code Benefit Deductible Benefit Deductible Benefit Deductible\n"
+        "Preventive(1110) 100% No 90% No 80% No\n"
+        "Basic Restor(2140) 80% Yes 70% Yes 60% Yes\n"
+        "Antimicrobial(4381) None No None No None No\n"
+        "Frequency, Age, and Other Benefit Limitations\n"
+        "Is benefit for prosthodontic No, benefit is not available. Ages 16 and up\n"
+        "Waiting Listed Below Are Members Who Have Not Satisfied The Waiting Period. Dashes\n"
+        "Diagnostic None N/A\n"
+        "Major restor 12 months N/A\n"
+        "Preventive History - Last Date of Service.\n"
+        "PAT Q SAMPLE\n"
+        "Exam 01/02/2026 Fluoride 01/03/2024 Full Mouth or Panoramic X-rays 01/04/2025\n"
+        "Cleaning 01/05/2026 Bitewing X-rays 01/06/2026\n"
+        "ROBIN SAMPLE\n"
+        "Exam 02/02/2026 Fluoride Full Mouth or Panoramic X-rays\n"
+        "Cleaning 02/05/2026 Bitewing X-rays 02/06/2026\n"
+        "Claims\n"
+        "ROBIN SAMPLE\n"
+    )
+
+    def _dd_wi_read(self, name, dob="", pages=None):
+        doc = self._mapped_doc(self.DD_WI_TEXT, pages)
+        with mock.patch.object(imagen_row_form, "_MappedDocument", return_value=doc):
+            _text, found = imagen_row_form.extract_mapped_fields_from_pdf_bytes(
+                b"", imagen_row_form.CARRIER_MAPPINGS["dd_wi"], "",
+                {"name": name, "dob": dob},
+            )
+        return found
+
+    def test_dd_wi_reads_the_patients_own_rows(self):
+        pat = self._dd_wi_read("Sample, Pat", "03/04/1980")
+        robin = self._dd_wi_read("Robin Sample", "05/06/2012")
+        self.assertNotIn("_patient_notice", robin)
+        self.assertEqual(pat["effective_date_of_plan"], "01/01/2020")
+        self.assertEqual(robin["effective_date_of_plan"], "02/01/2021")
+        self.assertEqual(pat["annual_max_remaining"], "$1399.50")
+        self.assertEqual(robin["annual_max_remaining"], "$300.00")
+        self.assertEqual(pat["individual_deductible_met"], "$40.00")
+        self.assertEqual(robin["individual_deductible_met"], "$50.00")
+        # Used more than the maximum.
+        self.assertEqual(pat["ortho_ltm_remaining"], "$1500.00")
+        self.assertEqual(robin["ortho_ltm_remaining"], "$0.00")
+        self.assertEqual(robin["family_deductible_met"], "None")
+        self.assertEqual(pat["fluoride"], "01/03/2024")
+        self.assertEqual(robin["exam"], "02/02/2026")
+        self.assertEqual(robin["bitewings"], "02/06/2026")
+        self.assertEqual(robin["fluoride"], "No History")
+        self.assertEqual(robin["pano_fmx"], "No History")
+
+    def test_dd_wi_unknown_patient_is_left_empty(self):
+        for name, dob in (("Alex Sample", "09/09/1999"), ("Robin Other", "05/06/2012"),
+                          ("", "")):
+            found = self._dd_wi_read(name, dob)
+            self.assertIn("_patient_notice", found, name)
+            for key in ("effective_date_of_plan", "annual_max_remaining", "ortho_ltm_remaining",
+                        "exam", "prophy", "bitewings", "fluoride", "pano_fmx"):
+                self.assertNotIn(key, found, name)
+            self.assertEqual(found["annual_max_amount"], "$1500.00")
+
+    def test_dd_wi_patient_comes_from_the_file_name(self):
+        def name(filename, form_name=""):
+            return imagen_row_form.patient_from_upload(filename, form_name, "")["name"]
+
+        self.assertEqual(name("Sample, Robin - DD WI.pdf", "Other, Alex"), "Sample, Robin")
+        self.assertEqual(name("Smith-Jones, Ann- DD WI.PDF"), "Smith-Jones, Ann")
+        self.assertEqual(name("scan.pdf", "Sample, Robin"), "Sample, Robin")
+
+        # The blank form (no patient link): only the file name says who it is.
+        def upload(filename):
+            doc = self._mapped_doc(self.DD_WI_TEXT)
+            with mock.patch.object(imagen_row_form, "_MappedDocument", return_value=doc):
+                return self.client.post(
+                    "/imagen-row/extract-pdf",
+                    data={"pdf_source": "dd_wi", "pdf": (io.BytesIO(b"%PDF-1.4"), filename)},
+                    content_type="multipart/form-data",
+                ).get_json()
+
+        payload = upload("Sample, Robin - DD WI.pdf")
+        self.assertEqual(payload["patient_notice"], "")
+        self.assertEqual(payload["values"]["annual_max_remaining"], "$300.00")
+        self.assertEqual(payload["values"]["exam"], "02/02/2026")
+        payload = upload("Other, Alex - DD WI.pdf")
+        self.assertIn("Other, Alex", payload["patient_notice"])
+        self.assertEqual(payload["values"]["exam"], "")
+
+    def test_dd_wi_summary_fields(self):
+        found = self._dd_wi_read("Pat Sample")
+        self.assertEqual(found["preventative"], "100%")
+        self.assertEqual(found["deductible_applies_to"], "Basic Restor")
+        self.assertEqual(found["waiting_periods"], "Yes - Major restor")
+        self.assertEqual(found["missing_tooth_clause"], "MTC")
+        self.assertEqual(found["ortho_age_limits"], "24")
+        # Codes that are not in the PDF are left empty, not "Not Covered".
+        self.assertNotIn("periodic_exams", found)
+
+    def test_dd_wi_different_dob_fills_with_a_warning(self):
+        found = self._dd_wi_read("Sample, Robin", "09/09/1999")
+        self.assertEqual(found["exam"], "02/02/2026")
+        self.assertIn("DOB", found["_patient_notice"])
+
+    def test_mapped_same_person_last_first_and_first_last(self):
+        same = imagen_row_form._mapped_same_person
+        for name in ("Sample, Pat", "SAMPLE,PAT", "Sample, Pat Q", "Sample, Pat Quinn", "Sample Pat",
+                     "Sample Pat Q", "Pat Sample", "Sample Jr, Pat", "Sample, Pat Jr."):
+            self.assertTrue(same(name, "PAT Q SAMPLE"), name)
+        for name in ("Sample, Robin", "Pat, Sample", "Sample, Pat R", "Other, Pat", "Sample", ""):
+            self.assertFalse(same(name, "PAT Q SAMPLE"), name)
+        self.assertTrue(same("De La Cruz, Ana", "ANA M DE LA CRUZ"))
+        self.assertTrue(same("Smith-Jones, Ann", "ANN SMITH-JONES"))
+        self.assertTrue(same("O'Neil, Sam", "SAM ONEIL"))
+
+    def test_mapped_find_member(self):
+        find = imagen_row_form._mapped_find_member
+        members = [("PAT Q SAMPLE", "03/04/1980"), ("PAT SAMPLE", "05/06/2012"),
+                   ("ROBERTA SAMPLE", "07/08/2014")]
+        self.assertEqual(find(members, "Sample, Pat", "05/06/2012"), ("PAT SAMPLE", False))
+        self.assertEqual(find(members, "Sample, Pat", ""), ("", False))
+        self.assertEqual(find(members, "Sample, Bobbie", "07/08/2014"), ("ROBERTA SAMPLE", False))
+        self.assertEqual(find(members, "Sample, Bobbie", ""), ("", False))
+
+    def test_mapped_procedure_rows(self):
+        def row(top, *cells):
+            return [{"text": t, "x0": x, "x1": x + 5 * len(t), "top": top, "bottom": top + 9}
+                    for x, t in cells]
+
+        def text(top, x, line):
+            words = []
+            for t in line.split():
+                words += row(top, (x, t))
+                x += 5 * len(t) + 3
+            return words
+
+        head = lambda top: text(top, 30, "Procedure Type") + row(top, (380, "Comments"))
+        sub = lambda top: row(top, (136, "PPO"), (182, "Premier"))
+        percents = ((115, "90%"), (163, "80%"), (212, "70%"))
+        page = (
+            text(10, 28, "00120 - Evaluation") + head(20) + sub(25)
+            + row(37, (30, "00120"), (76, "Non-Ortho90%"), (173, "80%"), (227, "70%"))
+            + text(37, 290, "Deductible does not apply. 2 in a benefit year. Age limit is Ages 0-13.")
+            + text(60, 28, "02740 - Crown") + head(70) + sub(75)
+            + row(87, (76, "Non-")) + text(87, 290, "Deductible does not apply. 5 year intervals. An alternative")
+            + row(92, (30, "02740"), *percents)
+            + row(97, (76, "Ortho")) + text(97, 290, "allowance may apply.")
+            + text(120, 28, "09230 - Nitrous") + head(130) + sub(135)
+            + row(147, (30, "09230"), (76, "Ortho"), *percents)
+            + text(170, 28, "09230 - Nitrous") + head(180)
+            + row(190, (30, "09230"), (76, "Non-Ortho")) + text(190, 135, "Not a Covered Benefit")
+            + text(210, 10, "https://example.test/page 5 year intervals")
+        )
+
+        def read(part, code, **extra):
+            return self._mapped(dict({"type": "procedure", "code": code, "part": part}, **extra), "", [page])
+
+        self.assertEqual(read("percent", "D0120"), "90%")
+        self.assertEqual(read("percent", "D0120", index=1), "80%")
+        self.assertEqual(read("percent", "D0120", index=2), "70%")
+        self.assertEqual(read("frequency", "D0120"), "2 in a benefit year")
+        self.assertEqual(read("percent", "D2740"), "90%")
+        self.assertEqual(read("frequency", "D2740"), "5 year intervals")
+        self.assertEqual(
+            read("comment", "D2740"),
+            "Deductible does not apply. 5 year intervals. An alternative allowance may apply.",
+        )
+        self.assertEqual(read("percent", "D9230"), "Not Covered")
+        self.assertEqual(read("frequency", "D9230"), "Not Covered")
+        self.assertEqual(read("percent", "D9230", prefer="Ortho"), "90%")
+        self.assertEqual(read("frequency", "D9230", prefer="Ortho"), "No Frequency")
+        self.assertEqual(read("percent", "D9999"), "")
+        found = self._dd_wi_read("Pat Sample", pages=[page])
+        self.assertEqual(found["periodic_exams"], "90%")
+        self.assertEqual(found["crowns_downgrade"], "Yes")
+        self.assertEqual(found["nitrous_d9230"], "Not Covered")
+
     def test_draft_tool_reads_marker_notes(self):
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
         import draft_imagen_mapping as draft
@@ -3846,7 +4044,10 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertNotIn("plan_id", imagen_row_form.ev_required_field_keys("dd_il"))
         self.assertIn(("guardian", "Guardian"), imagen_row_form.PDF_SOURCE_CHOICES)
         self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS.get("guardian"), "Guardian")
-        for source in ("dd_il", "guardian"):
+        self.assertIn(("dd_wi", "DD WI"), imagen_row_form.PDF_SOURCE_CHOICES)
+        self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS.get("dd_wi"), "DD WI")
+        self.assertFalse(imagen_row_form.mapped_source_needs_network("dd_wi"))
+        for source in ("dd_il", "guardian", "dd_wi"):
             for name, rule in imagen_row_form.CARRIER_MAPPINGS[source]["fields"].items():
                 self.assertIn(imagen_row_form._mapped_field_number(name), imagen_row_form.IMAGEN_F_FIELD_KEYS, name)
                 self.assertIn(rule["type"], imagen_row_form._MAPPED_RULES, name)

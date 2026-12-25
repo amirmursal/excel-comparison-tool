@@ -15,13 +15,14 @@ F-number → form field table is `IMAGEN_F_FIELD_KEYS` in `imagen_row_form.py`.
    → `imagen_mappings/dd_xx.draft.json` (drafts are not loaded).
 3. Fix the `"type": "todo"` fields and anything wrong (each field keeps the
    text next to its marker in `_context`), then save as `dd_xx.json`.
-4. Restart the app. "DD XX" appears in the PDF source dropdown.
+4. Restart the app by hand (a new file is not noticed by the auto-restart). "DD XX" appears in the PDF source dropdown.
 
 ## Top-level keys
 
 `source` (dropdown value), `label` (dropdown text), `payer` ((PMS) Payer),
 `ev_skip` (EV fields not required, e.g. `["plan_id"]`), `ocr` (OCR
-image-only pages), `output_note` (optional line under the output PDF table).
+image-only pages), `family_pdf` (`after` / `before` of the per-member table; the PDF lists the whole family: the
+patient in the file name picks the member), `output_note` (optional line under the output PDF table).
 
 ## Rule types
 
@@ -30,16 +31,20 @@ image-only pages), `output_note` (optional line under the output PDF table).
 | `label` | `"Label: value"` line; `label`, optional `occurrence`, `after` |
 | `regex` | `pattern` over the text; `group` or `template` (`"{1}, {2}"`) |
 | `table_row` | row starting with `row` (regex); token of kind `pick` (`percent`, `money`, `yes_no`, `date`, `na` or a regex) at `index`; `occurrence`, `after` |
-| `table_rows_where` | names of rows whose `pick` token at `index` equals `equals`, between `after` and `before` |
+| `table_rows_where` | names of rows whose `pick` token at `index` equals `equals` (or differs from `not_equals`), between `after` and `before`; `none` when no row qualifies, `prefix` before the names |
 | `column` | header table: `columns` (header names left→right), `row` (regex on the first column), `column` (a list joins several cells with `join`, default `"; "`) ; `align: "left"` for left-aligned (web) tables; `starts` = regex on a row's cells joined by tabs that begins a record (e.g. `[^\t]+\tIn-`) |
 | `code_percent` | `code` / `codes`; `strategy` `class_header` (percent on the class row above the code list) or `same_line`; `not_found` |
 | `highlighted` | which of `options` is printed in colour (selected tab) |
 | `fixed` | `value` |
 | `switch` | another field's value: `field` (`"F50"`), `cases`, `else`, `empty` |
 | `waiting_from_dates` | row of effective dates (`after`, `row`): later than the first → `Yes - N months`, else `No` |
+| `procedure` | "Procedure Code Search" pages (`00120 - Name`, then a row of percents and a comment): `code` / `codes`; `part` `percent` (`index` = network column), `comment` or `frequency`; `prefer` `Non-Ortho` (default) or `Ortho`. Empty when the code is not printed |
+| `member_row` | the patient's row of a per-member table: `after`, `before`, `pick`, `index`; `row` reads a fixed row such as `FAMILY` |
+| `member_section` | `pattern` inside the patient's part of a section: `after`, `before`; `empty` when listed but blank |
+| `remaining` | field `of` (`"F6"`) minus the amount read by rule `less`, never below `$0.00` |
 
 ## Post steps (any rule)
 
-`bullet` (regex picks one `•` note of the cell; `bullet_next` adds the following N), `frequency` (frequency phrase of the note, empty if none), `extract` (regex; `extract_template`), `contains_map` (`{regex: value}`, `else`), `times_field` (count × another field's amount, e.g. `"F8"`), `money` (`$1500.00`), `map`
+`bullet` (regex picks one `•` note of the cell; `bullet_next` adds the following N), `frequency` (frequency phrase of the note, empty if none), `extract` (regex; `extract_template`), `contains_map` (`{regex: value}`, `else`), `add` (whole number, e.g. `-1`), `times_field` (count × another field's amount, e.g. `"F8"`), `money` (`$1500.00`), `map`
 (`{"N": "No MTC"}`), `template` (`"Next Available {value}"`), `found` /
 `missing` (Yes/No from whether anything was read), `default`.

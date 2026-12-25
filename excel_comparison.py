@@ -7350,7 +7350,10 @@ def imagen_row_extract_pdf():
         return jsonify(
             {"error": "Fill Provider Network Status with In or Out before uploading the PDF."}
         ), 400
-    reader = imagen_row_form.pdf_reader_for_source(source, network)
+    patient = imagen_row_form.patient_from_upload(
+        pdf.filename, current.get("patient_name"), current.get("patient_dob")
+    )
+    reader = imagen_row_form.pdf_reader_for_source(source, network, patient)
     try:
         text, extracted = reader(pdf.read())
     except Exception as exc:
@@ -7360,6 +7363,7 @@ def imagen_row_extract_pdf():
     plan_notes = extracted.pop("_plan_notes", [])
     filled, updates = imagen_row_form.fill_missing_fields(current, extracted)
     pdf_payer = extracted.pop("_denticon_carrier_payer", "")
+    patient_notice = extracted.pop("_patient_notice", "")
     return jsonify(
         {
             "values": filled,
@@ -7370,6 +7374,7 @@ def imagen_row_extract_pdf():
                 pdf_payer,
                 source,
             ),
+            "patient_notice": patient_notice,
         }
     )
 
