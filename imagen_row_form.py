@@ -8511,6 +8511,8 @@ def load_carrier_mappings(directory=None):
     A file looks like:
         {"source": "dd_il", "label": "DD IL", "payer": "DD IL",
          "ev_skip": ["plan_id"], "fields": {"F1": {"type": "label", ...}}}
+    "extends": "<source>" starts from another file's keys and fields, for
+    carriers whose PDFs have the same layout.
     """
     import json
 
@@ -8539,6 +8541,16 @@ def load_carrier_mappings(directory=None):
         if unknown:
             logger.warning("Mapping %s: unknown fields %s", name, ", ".join(unknown))
         mappings[source] = mapping
+    for source, mapping in list(mappings.items()):
+        if not mapping.get("extends"):
+            continue
+        base = mappings.get(str(mapping["extends"]).strip().lower())
+        if base is None or base.get("extends"):
+            logger.warning("Mapping %s: cannot extend %r", source, mapping["extends"])
+            del mappings[source]
+            continue
+        fields = {**(base.get("fields") or {}), **(mapping.get("fields") or {})}
+        mappings[source] = {**base, **mapping, "fields": fields}
     return mappings
 
 
@@ -8550,6 +8562,7 @@ class _MappedDocument:
     members = ()
     member = ""
     procedure_blocks = None
+    service_rows = None
     _tables = None
 
     @property
@@ -8683,7 +8696,8 @@ def _mapped_rule_table_rows_where(doc, rule, values):
     equals "equals" (or differs from "not_equals"), joined with ", ". The
     name is the text before the first token of type "name_until" (percent by
     default), cut at " - ". "none" is the value when the table has rows but
-    no row qualifies; "prefix" goes before the names.
+    no row qualifies; "prefix" goes before the names. "name" (regex, group 1)
+    reads the name instead, and "with_value" adds the token after it.
     """
     lines = doc.lines_after(rule.get("after"))
     before = rule.get("before")
@@ -8707,6 +8721,11 @@ def _mapped_rule_table_rows_where(doc, rule, values):
         name_until = rule.get("name_until", "percent")
         cut = re.search(_MAPPED_PICK_PATTERNS.get(name_until, name_until), line)
         name = (line[: cut.start()] if cut else line).split(" - ")[0].strip(" ,")
+        if rule.get("name"):
+            named = re.search(rule["name"], line, re.IGNORECASE)
+            name = named.group(1) if named else name
+        if name and rule.get("with_value"):
+            name = f"{name} {token}"
         if name:
             names.append(name)
     if rows_seen and not names and "none" in rule:
@@ -9329,6 +9348,139 @@ def _mapped_rule_service_block(doc, rule, values):
     return ", ".join(f"{code}-{value}" for code, value in results if value)
 
 
+def _mapped_service_rows(doc):
+    """[{"codes", "service", "type", "frequency", "info"}] from tables with
+    the columns Contributing Procedures | Service | Benefit Type | Frequency
+    | Additional Information.
+
+    Borders are not always usable, so columns come from the words: the
+    Benefit Type ("Type 1 - Preventive" / "Not Covered") is on the first line
+    of every row, and Additional Information starts under "*Please Note:".
+    """
+    if doc.service_rows is not None:
+        return doc.service_rows
+    records = []
+    info_left = None
+    for words in doc.pages:
+        record = None
+        for row in _cluster_word_rows(words):
+            row = sorted(row, key=lambda w: float(w["x0"]))
+            texts = [str(w["text"]) for w in row]
+            for word, text, following in zip(row, texts, texts[1:]):
+                if text == "*Please" and following.startswith("Note"):
+                    info_left = float(word["x0"]) - 3
+            if info_left is None:
+                continue
+            start = next(
+                (
+                    i for i in range(len(row) - 1)
+                    if float(row[i]["x0"]) < info_left
+                    and re.match(r"Type \d|Not Covered", f"{texts[i]} {texts[i + 1]}")
+                ),
+                None,
+            )
+            if start is not None:
+                record = {
+                    "left": float(row[start]["x0"]), "codes": "", "service": "",
+                    "type": "", "frequency": "", "info": "",
+                }
+                records.append(record)
+            elif record is None:
+                continue
+            elif float(row[0]["x0"]) < 60 and not re.match(r"D\d{4}", texts[0]) and (
+                # Section title ("Endodontics") or page heading.
+                float(row[0]["x0"]) < record["left"] - 100
+            ):
+                record = None
+                continue
+            for i, word in enumerate(row):
+                x = float(word["x0"])
+                if x >= info_left:
+                    column = "info"
+                elif x < record["left"]:
+                    is_code = re.match(r"D\d{4}", texts[i]) or texts[i] in ("Various", "Procedures")
+                    column = "codes" if is_code else "service"
+                elif start is not None and re.match(
+                    r"(?:Type|\d\s*-?|-|\d?\s*-?\s*[A-Z][a-z]+|Not|Covered)$", texts[i]
+                ) and x < record["left"] + 85:
+                    column = "type"
+                else:
+                    column = "frequency"
+                record[column] = (record[column] + " " + texts[i]).strip()
+    doc.service_rows = records
+    return records
+
+
+def _mapped_rule_service_row(doc, rule, values):
+    """Row of a Contributing Procedures table whose Service matches
+    "service" (regex; spaces are ignored on the PDF side). "part": "percent"
+    (that of its Benefit Type, from F14 / F15 / F16), "frequency", "info"
+    or "codes". A row that is not covered gives "Not Covered".
+    """
+    part = rule.get("part", "percent")
+    row = next(
+        (
+            r for r in _mapped_service_rows(doc)
+            if re.fullmatch(rule["service"], re.sub(r"\s+", "", r["service"]), re.IGNORECASE)
+        ),
+        None,
+    )
+    if row is None:
+        return ""
+    if part == "codes":
+        return row["codes"]
+    if row["type"].lower().startswith("not covered"):
+        return "Not Covered"
+    if part == "percent":
+        name = re.search(r"([A-Za-z]+)$", row["type"])
+        field = _MAPPED_UNIT_FIELDS.get(name.group(1).lower()) if name else None
+        return values.get(IMAGEN_F_FIELD_KEYS.get(_mapped_field_number(field)), "")
+    return row[part]
+
+
+def _mapped_rule_next_eligible(doc, rule, values):
+    """"Next Eligible on 01/01/2027" from "Routine Exam 1/1/2027" lines after
+    "after". "rows" lists the line labels; different values are given per
+    label. Text such as "Not Covered" is kept.
+    """
+    found = []
+    for label in rule["rows"]:
+        for line in doc.lines_after(rule.get("after")):
+            match = re.match(rf"{re.escape(label)}\s+(?!\()(\S.*)$", line, re.IGNORECASE)
+            if match:
+                date = _format_mmddyyyy(match.group(1))
+                found.append((label, f"Next Eligible on {date}" if date else match.group(1).strip()))
+                break
+    if len({value for _label, value in found}) <= 1:
+        return found[0][1] if found else ""
+    return ", ".join(f"{label} - {value}" for label, value in found)
+
+
+def _mapped_rule_field(doc, rule, values):
+    """The value already read for another field, e.g. {"field": "F9"}."""
+    return str(values.get(IMAGEN_F_FIELD_KEYS.get(_mapped_field_number(rule["field"]), ""), "") or "")
+
+
+_MAPPED_MONTHS = (
+    "january", "february", "march", "april", "may", "june", "july",
+    "august", "september", "october", "november", "december",
+)
+
+
+def _mapped_dates(value):
+    """Month names as numbers: "September 1, 2022" -> "09/01/2022",
+    "January 1" -> "01/01"."""
+    def number(match):
+        month = _MAPPED_MONTHS.index(match.group(1).lower()) + 1
+        year = f"/{match.group(3)}" if match.group(3) else ""
+        return f"{month:02d}/{int(match.group(2)):02d}{year}"
+
+    return re.sub(
+        rf"\b({'|'.join(_MAPPED_MONTHS)})\s+(\d{{1,2}})\b(?:,\s*(\d{{4}}))?", number, value,
+        flags=re.IGNORECASE,
+    )
+
+
 def _mapped_block_history(cells):
     """Dates in History cells, newest first; their text when there are none."""
     dates = {
@@ -9357,6 +9509,9 @@ _MAPPED_RULES = {
     "procedure": _mapped_rule_procedure,
     "grid": _mapped_rule_grid,
     "service_block": _mapped_rule_service_block,
+    "service_row": _mapped_rule_service_row,
+    "next_eligible": _mapped_rule_next_eligible,
+    "field": _mapped_rule_field,
 }
 
 
@@ -9385,11 +9540,13 @@ def _mapped_frequency(note):
 
 
 def _mapped_apply_post(value, rule, values=None):
-    """Post steps on a rule's value, in this order: bullet (+ bullet_next),
+    """Post steps on a rule's value, in this order: one_line, bullet (+ bullet_next),
     frequency, extract (+ template), contains_map / else, times_field,
-    add, money, map, template, found / missing, default.
+    add, dates, money, map, template, found / missing, default.
     """
     value = str(value or "").strip()
+    if value and rule.get("one_line"):
+        value = " ".join(value.split())
     if value and rule.get("bullet"):
         bullets = _mapped_bullets(value)
         pattern = re.compile(rule["bullet"], re.IGNORECASE)
@@ -9435,6 +9592,8 @@ def _mapped_apply_post(value, rule, values=None):
             value = ""
     if value and rule.get("add") and re.fullmatch(r"\d+", value):
         value = str(int(value) + int(rule["add"]))
+    if value and rule.get("dates"):
+        value = _mapped_dates(value)
     if value and rule.get("money"):
         value = _mapped_money(value)
     if value and rule.get("map"):

@@ -1,5 +1,6 @@
 import datetime
 import io
+import tempfile
 import os
 import sys
 import unittest
@@ -4216,6 +4217,137 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("In or Out", response.get_json()["error"])
 
+    AMERITAS_TEXT = (
+        "Benefits as of 01/02/2026\nExample Life Insurance Corp\nThe benefit information\n"
+        "P.O. Box 100\ninformation and is subject to\nAnytown, NE 60000-0001\n"
+        "1-800-555-0100 / New Claims Fax # 402-555-0101\nElectronic Payer ID 12345\n"
+        "Plan Member: SAMPLE,ROBIN\nPlan Number: 0-1234-5\nPlan Sponsor: EXAMPLE CO\n"
+        "Effective Date: March 4, 2023\nMissing Teeth: Limited coverage\nfor initial members only.\n"
+        "General Plan Information:\n"
+        "Benefit Period: calendar year: January 1- December 31\n"
+        "Benefit Type/Plan Benefit: Elimination Period:\n"
+        "Type 1- Preventive 100% MAB None\nType 2- Basic 80% MAB None\n"
+        "Type 3-Major 50% MAB 12 months\nMAB -- Maximum Allowable Benefit.\n"
+        "Deductibles: $50 Type 2, Type 3 Annual Combined\n"
+        "Family Maximum Deductible: $150 Annual Combined\n"
+        "Maximum Annual Benefit: $1,500 Per Individual\n"
+        "Orthodontics: There is no orthodontic coverage under this plan.\n"
+        "D0120 D0145 Routine Exam Type 1- Preventive 2 per\n"
+        "Patient details for SAMPLE,PAT as of 01/02/2026\n"
+        "Remaining deductible $20.00\nRemaining maximum $820.50\n"
+        "Procedure Next Eligible\nRoutine Exam 1/1/2027\nComprehensive Exam 2/3/2028\n"
+        "Bitewings 3/4/2026\nFullmouth 5/6/2029\nProphylaxis (Cleanings) 7/8/2026\n"
+        "Fluoride Not Covered\n"
+    )
+
+    def _ameritas_page(self):
+        cells = [
+            (367, 40, "*Please"), (400, 40, "Note:"), (367, 60, "D9999"),
+            (46, 100, "Exams"),
+            (60, 110, "D0120"), (90, 110, "D0145"), (140, 110, "Routine"), (170, 110, "Exam"),
+            (220, 110, "Type"), (238, 110, "1-"), (246, 110, "Preventive"),
+            (330, 110, "2"), (338, 110, "per"), (367, 110, "Some"), (395, 110, "note."),
+            (325, 122, "benefit"), (328, 134, "period"),
+            (60, 150, "D1351"), (140, 150, "Sealant"),
+            (220, 150, "Type"), (238, 150, "1"), (244, 150, "-"), (248, 150, "Preventive"),
+            (330, 150, "1"), (338, 150, "in"), (346, 150, "3"),
+            (367, 150, "To"), (380, 150, "age"), (398, 150, "19."), (415, 150, "Only"),
+            (330, 162, "years"), (367, 162, "permanent"), (410, 162, "molars."),
+            (46, 180, "Periodontics"),
+            (60, 190, "D1110"), (90, 190, "D1120"), (140, 190, "Periodontal"),
+            (220, 190, "Type"), (238, 190, "2-Basic"), (330, 190, "2"), (338, 190, "per"),
+            (60, 202, "D4346"), (90, 202, "D4910"), (140, 202, "Maintenance"), (328, 202, "year"),
+            (46, 220, "Various"), (75, 220, "Procedures"), (150, 220, "Crowns"),
+            (220, 220, "Type"), (238, 220, "3-Major"), (330, 220, "No"),
+            (367, 220, "Considered"), (420, 220, "at"), (430, 220, "an"),
+            (367, 232, "alternate"), (400, 232, "benefit."), (320, 232, "Frequency"),
+            (150, 250, "Implants"), (231, 250, "Not"), (248, 250, "Covered"),
+        ]
+        return [
+            {"text": t, "x0": x, "x1": x + 4 * len(t), "top": top, "bottom": top + 8}
+            for x, top, t in cells
+        ]
+
+    def _ameritas_read(self, source="ameritas", text=None):
+        doc = self._mapped_doc(text or self.AMERITAS_TEXT, [self._ameritas_page()])
+        with mock.patch.object(imagen_row_form, "_MappedDocument", return_value=doc):
+            return imagen_row_form.extract_mapped_fields_from_pdf_bytes(
+                b"", imagen_row_form.CARRIER_MAPPINGS[source]
+            )[1]
+
+    def test_ameritas_plan_fields(self):
+        found = self._ameritas_read()
+        for key, value in {
+            "group_name": "EXAMPLE CO", "group_number": "0-1234-5",
+            "effective_date_of_plan": "03/04/2023", "calendar_or_fiscal_year": "01/01 - 12/31",
+            "annual_max_amount": "$1500.00", "annual_max_remaining": "$820.50",
+            "individual_deductible": "$50.00", "individual_deductible_met": "$20.00",
+            # $150 less the $30 of the individual deductible already used.
+            "family_deductible": "$150.00", "family_deductible_met": "$120.00",
+            "deductible_applies_to": "Basic, Major",
+            "missing_tooth_clause": "Limited coverage for initial members only.",
+            "waiting_periods": "Yes - Major 12 months",
+            "orthodontics_coverage": "Not Covered", "ortho_lifetime_max": "Not Covered",
+            "exam": "Routine Exam - Next Eligible on 01/01/2027, "
+                    "Comprehensive Exam - Next Eligible on 02/03/2028",
+            "bitewings": "Next Eligible on 03/04/2026", "fluoride": "Not Covered",
+            "insurance_mailing_address": "P.O. Box 100, Anytown, NE 60000-0001",
+            "payer_id": "12345",
+            "insurance_company_phone": "Example Life Insurance Corp / 800-555-0100",
+        }.items():
+            self.assertEqual(found.get(key), value, key)
+
+    def test_ameritas_service_rows(self):
+        found = self._ameritas_read()
+        for key, value in {
+            "periodic_exams": "100%", "periodic_exams_limitations": "2 per benefit period",
+            "sealants_d1351": "100%", "sealants_limitations": "1 in 3 years",
+            "age_limit_sealants": "To age 19", "perm_molars_only": "Yes",
+            "perio_maint": "80%", "perio_maint_limitations": "2 per year",
+            "frequency_d4910_d1110": "Yes",
+            "crown_d2740": "50%", "crown_d2740_limitations": "No Frequency",
+            "crowns_downgrade": "Yes",
+            "implant_d6010": "Not Covered", "implant_d6010_limitations": "Not Covered",
+        }.items():
+            self.assertEqual(found.get(key), value, key)
+        # A service that is not printed stays empty.
+        self.assertNotIn("denture_d5110", found)
+
+    def test_ameritas_ortho_details_are_blank_when_ortho_is_covered(self):
+        found = self._ameritas_read(text=self.AMERITAS_TEXT.replace(
+            "There is no orthodontic coverage under this plan.", "50% to age 19"
+        ))
+        self.assertEqual(found["orthodontics_coverage"], "50% to age 19")
+        self.assertNotIn("ortho_lifetime_max", found)
+
+    def test_reliance_and_standard_share_the_ameritas_mapping(self):
+        expected = self._ameritas_read()
+        for source, label in (
+            ("reliance_standard", "Reliance Standard"), ("standard_insurance", "Standard Insurance"),
+        ):
+            self.assertEqual(self._ameritas_read(source), expected)
+            self.assertIn((source, label), imagen_row_form.PDF_SOURCE_CHOICES)
+            self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS.get(source), label)
+            self.assertNotIn("plan_id", imagen_row_form.ev_required_field_keys(source))
+
+    def test_mapping_extends_an_unknown_source_is_skipped(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, body in (
+                ("base", '{"source": "base", "payer": "B", "fields": {"F1": {"type": "fixed", "value": "a"}, '
+                         '"F2": {"type": "fixed", "value": "b"}}}'),
+                ("child", '{"source": "child", "extends": "base", "payer": "C", '
+                          '"fields": {"F2": {"type": "fixed", "value": "c"}}}'),
+                ("lost", '{"source": "lost", "extends": "nothing"}'),
+            ):
+                with open(os.path.join(folder, name + ".json"), "w", encoding="utf-8") as handle:
+                    handle.write(body)
+            mappings = imagen_row_form.load_carrier_mappings(folder)
+        self.assertEqual(sorted(mappings), ["base", "child"])
+        self.assertEqual(mappings["child"]["payer"], "C")
+        self.assertEqual(mappings["child"]["fields"]["F1"]["value"], "a")
+        self.assertEqual(mappings["child"]["fields"]["F2"]["value"], "c")
+        self.assertEqual(mappings["base"]["fields"]["F2"]["value"], "b")
+
     def test_mapped_sources_are_registered(self):
         self.assertIn("dd_il", imagen_row_form.CARRIER_MAPPINGS)
         self.assertIn(("dd_il", "DD IL"), imagen_row_form.PDF_SOURCE_CHOICES)
@@ -4230,7 +4362,10 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertIn(("principal", "Principal"), imagen_row_form.PDF_SOURCE_CHOICES)
         self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS.get("principal"), "Principal")
         self.assertTrue(imagen_row_form.mapped_source_needs_network("principal"))
-        for source in ("dd_il", "guardian", "dd_wi", "principal"):
+        for source in (
+            "dd_il", "guardian", "dd_wi", "principal", "ameritas", "reliance_standard",
+            "standard_insurance",
+        ):
             for name, rule in imagen_row_form.CARRIER_MAPPINGS[source]["fields"].items():
                 self.assertIn(imagen_row_form._mapped_field_number(name), imagen_row_form.IMAGEN_F_FIELD_KEYS, name)
                 self.assertIn(rule["type"], imagen_row_form._MAPPED_RULES, name)

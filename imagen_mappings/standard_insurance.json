@@ -1,0 +1,7 @@
+{
+  "source": "standard_insurance",
+  "label": "Standard Insurance",
+  "payer": "Standard Insurance",
+  "extends": "ameritas",
+  "description": "Standard Insurance PDFs have the Ameritas layout. Put a field here only if it differs."
+}

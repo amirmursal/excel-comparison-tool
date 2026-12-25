@@ -1,0 +1,7 @@
+{
+  "source": "reliance_standard",
+  "label": "Reliance Standard",
+  "payer": "Reliance Standard",
+  "extends": "ameritas",
+  "description": "Reliance Standard PDFs have the Ameritas layout. Put a field here only if it differs."
+}
