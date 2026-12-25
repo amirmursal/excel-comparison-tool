@@ -5528,12 +5528,13 @@ def _dd_ins_procedure_limitation(page_word_lists, code, member_type=""):
     gives "Benefit is limited to two of any oral evaluation procedure within
     a calendar year".
     """
-    return _dd_ins_fix_codes(
+    # OCR runs "a 5 year period" together as "a5 year period".
+    return re.sub(r"\ba(?=\d{1,2}\s+(?:year|month|day)\b)", "a ", _dd_ins_fix_codes(
         # Ends at the next header: Service date, or Tooth code when printed.
         _dd_ins_procedure_column(
             page_word_lists, code, "limitation", None, member_type
         )
-    )
+    ))
 
 
 def _dd_ins_procedure_comments(page_word_lists, code):
@@ -5742,8 +5743,9 @@ def _dd_ins_procedure_column(
 ):
     """Text of one column in a procedure's Benefits search table.
 
-    The table header row reads "Description | Limitation | Service date |
-    Age limits | Pre-approval". Words from the header word `header` up to
+    The table header row reads "Description | Limitation | Utilization |
+    Service date | Age limits | Pre-approval" (prints from before December
+    2026 have no Utilization). Words from the header word `header` up to
     the header word `next_header` are read until the next procedure code or
     "Comments". F-markers drawn on the screenshot are skipped. The first
     block for the code that has this table wins.
@@ -5773,11 +5775,46 @@ def _dd_ins_procedure_column(
 _DD_INS_COLUMN_HEADERS = {
     "description",
     "limitation",
+    "utilization",  # added to the portal in December 2026
     "tooth",
     "service",
     "age",
     "pre-approval",
 }
+
+
+# The link is the last line of its cell; OCR can garble its end or read it
+# twice, so everything from it on is dropped.
+_DD_INS_VIEW_ALL_RE = re.compile(r"\bview\b[\s.|]*\ball\s+limitations\b.*$", re.IGNORECASE)
+
+
+def _dd_ins_words_in_reading_order(words):
+    """Text of one table cell, line by line.
+
+    OCR boxes fit the letters, so "any" starts lower than "Benefit" on the
+    same line. Words whose boxes overlap by half their height share a line.
+    """
+    def box(word):
+        top = float(word.get("top", 0))
+        return top, max(float(word.get("bottom", top + 6)), top + 1)
+
+    lines = []  # [top, bottom, words]; top and bottom of the tallest word
+    for word in sorted(words, key=lambda w: float(w.get("top", 0))):
+        top, bottom = box(word)
+        if lines:
+            line = lines[-1]
+            overlap = min(bottom, line[1]) - max(top, line[0])
+            if overlap >= 0.5 * min(bottom - top, line[1] - line[0]):
+                line[2].append(word)
+                if bottom - top > line[1] - line[0]:
+                    line[0], line[1] = top, bottom
+                continue
+        lines.append([top, bottom, [word]])
+    return " ".join(
+        str(word.get("text") or "")
+        for line in lines
+        for word in sorted(line[2], key=lambda w: float(w.get("x0", 0)))
+    )
 
 
 def _dd_ins_procedure_column_blocks(
@@ -5786,17 +5823,17 @@ def _dd_ins_procedure_column_blocks(
     """Column text of every block for a code, in page order."""
     found = []
     code_re = _dd_ins_code_token_re(code)
-    rows = [
-        sorted(row, key=lambda w: float(w.get("x0", 0)))
-        for words in page_word_lists or []
+    page_rows = [
+        (page_index, sorted(row, key=lambda w: float(w.get("x0", 0))))
+        for page_index, words in enumerate(page_word_lists or [])
         for row in _cluster_word_rows(words)
     ]
-    for index, row in enumerate(rows):
+    for index, (_page, row) in enumerate(page_rows):
         if not code_re.match(str(row[0].get("text") or "")):
             continue
         columns = None
-        parts = []
-        for later in rows[index + 1:]:
+        cell_words = {}  # page index -> words of the column on that page
+        for page_index, later in page_rows[index + 1:]:
             tokens = [_word_token(word) for word in later]
             first = str(later[0].get("text") or "")
             row_text = " ".join(str(w.get("text") or "") for w in later)
@@ -5805,6 +5842,11 @@ def _dd_ins_procedure_column_blocks(
             is_header = header in tokens and "description" in tokens
             if columns is None:
                 if is_header:
+                    described = later[tokens.index("description")]
+                    if float(row[0].get("x0", 0)) > float(described.get("x0", 0)) + 20:
+                        # A code that starts a wrapped Limitation line
+                        # ("D4355, and D4910."), not a block heading.
+                        break
                     start = later[tokens.index(header)]
                     if next_header:
                         end = next(
@@ -5834,7 +5876,12 @@ def _dd_ins_procedure_column_blocks(
                 continue
             if (
                 _DD_INS_ANY_CODE_RE.match(first)
-                or re.match(r"comments\b|contract\s+benefit", row_text, re.IGNORECASE)
+                or re.match(
+                    # "Limitations apply to: D1351, D1353" closes the table.
+                    r"comments\b|contract\s+benefit|limitations\s+apply\s+to\s*:",
+                    row_text,
+                    re.IGNORECASE,
+                )
             ):
                 break
             left, right = columns
@@ -5846,13 +5893,20 @@ def _dd_ins_procedure_column_blocks(
                 # (a note typed onto the screenshot); table cells keep
                 # inside their columns.
                 continue
-            parts.extend(
-                str(word.get("text") or "")
+            cell_words.setdefault(page_index, []).extend(
+                word
                 for word in later
                 if left - 4 <= float(word.get("x0", 0)) < right - 4
                 and not re.fullmatch(r"F\d{1,3}\.?", str(word.get("text") or ""))
             )
-        column_text = _clean_extracted(" ".join(parts))
+        column_text = _clean_extracted(
+            " ".join(
+                _dd_ins_words_in_reading_order(cell_words[page_index])
+                for page_index in sorted(cell_words)
+            )
+        )
+        # Link under the Limitation text, not part of it.
+        column_text = _clean_extracted(_DD_INS_VIEW_ALL_RE.sub(" ", column_text))
         if column_text:
             found.append(column_text)
     return found
@@ -5932,7 +5986,8 @@ def _dd_ins_ocr_mailing_block(pdf_bytes, layout_pages):
 
 def _dd_ins_popup_column(words, header, header_tail=(), width=200):
     """Column text under a header in a procedure pop-up ("Limitation | Age |
-    Tooth code").
+    Tooth code", since December 2026 "Limitations | Applies to | Utilization
+    | Age | Tooth Code").
 
     The pop-up is a screenshot pasted over the page, so words come from OCR.
     Rows below the header are read until the CDT copyright line or a gap of
@@ -5944,7 +5999,13 @@ def _dd_ins_popup_column(words, header, header_tail=(), width=200):
     ]
     for index, row in enumerate(rows):
         tokens = [_word_token(word) for word in row]
-        if header not in tokens or "limitation" not in tokens:
+        if (
+            header not in tokens
+            or not {"limitation", "limitations"} & set(tokens)
+            # The intro sentence above the table also has "limitation" and
+            # "applies to"; every pop-up header row has Age.
+            or "age" not in tokens
+        ):
             continue
         start_pos = tokens.index(header)
         if any(
@@ -6013,14 +6074,24 @@ def _dd_ins_popup_pages(pdf_bytes, page_word_lists, code):
     return pages
 
 
-def _dd_ins_popup_tooth_code(popup_pages):
+def _dd_ins_popup_tooth_code(popup_pages, code=""):
     """Tooth code values from procedure pop-ups.
+
+    A pop-up whose "Applies to" column lists codes but not `code` belongs to
+    another procedure and is skipped.
 
     Pop-ups with the same value give it once. Different values (one pop-up
     per member age group) are joined with "; " in page order.
     """
     values = []
     for words in popup_pages or []:
+        applies_to = _dd_ins_limitation_codes(
+            _dd_ins_fix_codes(
+                _dd_ins_popup_column(words, "applies", header_tail=("to",), width=110)
+            )
+        )
+        if code and applies_to and code not in applies_to:
+            continue
         value = _dd_ins_popup_column(words, "tooth", header_tail=("code",))
         if value and value not in values:
             values.append(value)
@@ -6140,22 +6211,36 @@ def _dd_ins_period_row_amount(text, row_kind, column="amount"):
 
 
 def _dd_ins_ortho_maximum_amount(text, column="amount"):
-    """Amount, Used or Remaining on the Maximums row whose Treatment type is
-    Orthodontics.
+    """Amount, Used or Remaining on the Maximums row that lists Orthodontics
+    as a Treatment type.
 
     "Lifetime Individual Maximum Orthodontics Delta Dental PPO Dentist
     $2,500.00 $0.00 $2,500.00" gives "$2,500.00" for Amount and Remaining.
+    Orthodontics can be any entry of the Treatment type list ("Diagnostic",
+    then "Orthodontics" on the next line, after the amounts). A Lifetime row
+    is used before a Calendar one.
     """
     compact = re.sub(r"\s+", " ", str(text or ""))
-    match = re.search(
-        r"\bIndividual\s+Maximum\s+Orthodontics?\b[^$]{0,200}?"
-        rf"({_MONEY_AMOUNT})\s+({_MONEY_AMOUNT})\s+({_MONEY_AMOUNT})",
+    rows = re.finditer(
+        r"\b(?:(Lifetime|Calendar|Calender|Fiscal|Carryover|Benefit|Contract|Plan)\s+)?"
+        r"Individual\s+Maximum\b"
+        r"(.*?)(?=\b(?:\w+\s+)?(?:Individual|Family)\s+(?:Maximum|Deductible)\b"
+        r"|\bDeductibles\b|\bPlan\s+provisions\b|$)",
         compact,
         re.IGNORECASE,
     )
-    if not match:
+    found = []
+    for row in rows:
+        amounts = re.search(
+            rf"({_MONEY_AMOUNT})\s+({_MONEY_AMOUNT})\s+({_MONEY_AMOUNT})", row.group(2)
+        )
+        if amounts and re.search(r"\bOrthodontics?\b", row.group(2), re.IGNORECASE):
+            lifetime = (row.group(1) or "").lower() == "lifetime"
+            found.append((not lifetime, amounts))
+    if not found:
         return ""
-    return match.group(_DD_INS_MONEY_COLUMNS.index(column) + 1)
+    _rank, amounts = min(found, key=lambda item: item[0])
+    return amounts.group(_DD_INS_MONEY_COLUMNS.index(column) + 1)
 
 
 def _dd_ins_individual_maximum(text, column="amount"):
@@ -7773,6 +7858,160 @@ def _dd_ins_plan_fields(text, pages):
     return found
 
 
+# Color of the band behind each procedure code heading in Benefits search.
+_DD_INS_HEADING_BAND_RGB = (208, 235, 202)
+
+
+def _dd_ins_heading_bands(image, scale):
+    """(x0, top, x1, bottom) in points of the green procedure heading bands.
+
+    image is the rendered page, scale its points per pixel. Found by color:
+    listing the page's shapes takes far longer than rendering it.
+    """
+    import numpy
+
+    step = 4  # every 4th pixel is enough for bands of 40pt and more
+    pixels = numpy.asarray(image.convert("RGB"))[::step, ::step].astype(int)
+    green = (abs(pixels - numpy.array(_DD_INS_HEADING_BAND_RGB)) <= 6).all(axis=2)
+    rows = green.mean(axis=1) > 0.5
+    bands = []
+    start = None
+    for y, is_band in enumerate(list(rows) + [False]):
+        if is_band and start is None:
+            start = y
+        elif not is_band and start is not None:
+            top, bottom = (edge * step * scale for edge in (start, y))
+            if 20 < bottom - top < 80:
+                columns = numpy.flatnonzero(green[start:y].any(axis=0))
+                x0, x1 = (float(edge) * step * scale for edge in (columns[0], columns[-1]))
+                bands.append((x0, top, x1, bottom))
+            start = None
+    return bands
+
+
+def _dd_ins_heading_code(printed, read):
+    """Procedure code of a heading, from the page OCR and close-up reads.
+
+    printed is the word whole-page OCR gave ("D239)", "D1551", "" when it
+    missed the heading); read(n) gives close-up n (0 or 1). A garbled word
+    takes the first close-up that is a full code. A word that already looks
+    like a code, or a missing one, is only changed when both close-ups agree.
+    "" leaves the page as it was read.
+    """
+    def close_up(number):
+        reading = read(number)
+        return reading if re.fullmatch(r"D\d{4}", reading) else ""
+
+    first = close_up(0)
+    looks_like = _dd_ins_fix_codes(printed)
+    if first and first == looks_like:
+        return first
+    if printed and not re.fullmatch(r"D\d{4}", looks_like):
+        return first or close_up(1)
+    return first if first and first == close_up(1) else ""
+
+
+def _dd_ins_correct_headings(ocr_text, ocr_pages, headings):
+    """Put the right code on headings whole-page OCR misread or missed.
+
+    headings maps page index -> [(band, read)], read(n) giving close-up n of
+    the band's code. Returns (text, pages) corrected.
+    """
+    lines = str(ocr_text or "").splitlines()
+    cursor = 0
+    missed = []
+    pages = dict(ocr_pages)
+    for page_index in sorted(headings):
+        words = [dict(word) for word in pages.get(page_index) or []]
+        for (x0, top, x1, bottom), read in headings[page_index]:
+            in_band = [
+                word for word in words
+                if top <= (float(word["top"]) + float(word["bottom"])) / 2 <= bottom
+            ]
+            left_words = [
+                word for word in in_band if float(word["x0"]) < x0 + (x1 - x0) * 0.12
+            ]
+            heading = min(left_words, key=lambda w: float(w["x0"]), default=None)
+            printed = heading["text"] if heading else ""
+            code = _dd_ins_heading_code(printed, read)
+            if not code or code == printed:
+                continue
+            if heading:
+                heading["text"] = code
+                line_re = re.compile(rf"{re.escape(printed)}(?=$|\s+[^,]*%)")
+                for n in range(cursor, len(lines)):
+                    if line_re.match(lines[n]):
+                        lines[n] = code + lines[n][len(printed):]
+                        cursor = n + 1
+                        break
+                continue
+            percent = next(
+                (w for w in in_band if re.fullmatch(r"[\dOo]{1,3}%", str(w["text"]))), None
+            )
+            middle = (top + bottom) / 2
+            row_top = float(percent["top"]) if percent else middle - 5
+            words.append(
+                {
+                    "text": code,
+                    "x0": x0 + 12,
+                    "x1": x0 + 60,
+                    "top": row_top,
+                    "bottom": row_top + 10,
+                }
+            )
+            missed.append(f"{code} {percent['text']}" if percent else code)
+        pages[page_index] = words
+    # Readers of the text look a code up by its line, so order is not needed.
+    return "\n".join(lines + missed), pages
+
+
+def _dd_ins_fix_ocr_headings(pdf_bytes, ocr_text, ocr_pages):
+    """OCR text and words with the procedure code headings read close up.
+
+    Whole-page OCR misreads some headings (D2391 as "D239)", D1351 as
+    "D1551") and drops those with no percentage (D4381, D9230), which leaves
+    the procedure's fields blank.
+    """
+    if not ocr_pages:
+        return ocr_text, ocr_pages
+    try:
+        import pdfplumber
+        import pytesseract
+
+        def close_up(image, resolution, band):
+            x0, top, x1, bottom = band
+            box = (x0 + 6, top + 3, x0 + (x1 - x0) * 0.12, bottom - 3)
+            return pytesseract.image_to_string(
+                image.crop(tuple(int(edge * resolution / 72.0) for edge in box)),
+                config="--psm 7 -c tessedit_char_whitelist=D0123456789",
+            ).strip()
+
+        def reader(page, band, first):
+            # The second reading, seldom needed, uses a sharper render.
+            return lambda number: (
+                close_up(page.to_image(resolution=400).original, 400, band)
+                if number
+                else first
+            )
+
+        with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
+            headings = {}
+            for index in ocr_pages:
+                if index >= len(pdf.pages):
+                    continue
+                page = pdf.pages[index]
+                # Read now, so only one rendered page is held in memory.
+                image = page.to_image(resolution=_OCR_RESOLUTION).original
+                headings[index] = [
+                    (band, reader(page, band, close_up(image, _OCR_RESOLUTION, band)))
+                    for band in _dd_ins_heading_bands(image, 72.0 / _OCR_RESOLUTION)
+                ]
+            return _dd_ins_correct_headings(ocr_text, ocr_pages, headings)
+    except Exception as error:  # Best effort: keep the page OCR.
+        logger.warning("DD INS heading OCR skipped: %s", error)
+        return ocr_text, ocr_pages
+
+
 def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     """Fields read from a DD INS PDF. Field mappings are added per field.
 
@@ -7795,6 +8034,7 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
         # layer; those pages are still image-only.
         max_text_words=1,
     )
+    ocr_text, ocr_pages = _dd_ins_fix_ocr_headings(pdf_bytes, ocr_text, ocr_pages)
     # Text pages plus OCR'd screenshot pages, in page order, for layout readers.
     layout_pages = [
         ocr_pages.get(index, words) for index, words in enumerate(page_word_lists)
@@ -7927,7 +8167,8 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     perm_molars = _dd_ins_procedure_tooth_code(
         layout_pages, "D1351", member_type
     ) or _dd_ins_popup_tooth_code(
-        layout_pages + _dd_ins_popup_pages(pdf_bytes, page_word_lists, "D1351")
+        layout_pages + _dd_ins_popup_pages(pdf_bytes, page_word_lists, "D1351"),
+        "D1351",
     )
     if perm_molars:
         found["perm_molars_only"] = perm_molars
@@ -8100,7 +8341,7 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
         ("prophy", ("D1110", "D1120"), "No History"),
         ("bitewings", ("D0274",), "No History"),
         ("fluoride", ("D1206", "D1208"), "No History"),
-        ("pano_fmx", ("D0210",), "No History"),
+        ("pano_fmx", ("D0210", "D0330"), "No History"),
     ):
         # Last two years of dates; Pano/FMX keeps every date.
         history = _dd_ins_service_history(

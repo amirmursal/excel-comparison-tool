@@ -5399,6 +5399,142 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         )
         self.assertEqual(shared(""), "")
 
+    @staticmethod
+    def _dd_ins_words(cells):
+        return [
+            {"text": text, "x0": x0, "x1": x0 + 5 * len(text), "top": top, "bottom": top + height}
+            for x0, top, height, text in cells
+        ]
+
+    def _dd_ins_utilization_page(self):
+        # Layout since December 2026: Utilization sits between Limitation
+        # and Service date.
+        return self._dd_ins_words([
+            (44, 260, 12, "D0330"), (724, 260, 12, "100%"),
+            (44, 315, 8, "Description"), (204, 315, 8, "Limitation"),
+            (374, 315, 8, "Utilization"), (532, 315, 8, "Service"), (570, 315, 8, "date"),
+            (620, 315, 8, "Age"), (643, 315, 8, "limits"), (703, 315, 8, "Pre-approval"),
+            (44, 339, 8, "Panoramic"), (204, 339, 8, "Limited"), (245, 339, 8, "to"),
+            # "any" has no tall letters, so its box starts lower.
+            (260, 342, 8, "any"), (280, 339, 8, "three"),
+            (374, 339, 8, "0"), (384, 339, 8, "out"), (402, 339, 8, "of"), (416, 339, 8, "1"),
+            (532, 339, 8, "01/02/2025,"), (620, 339, 8, "None"), (703, 339, 8, "None"),
+            (204, 351, 8, "D4355,"), (240, 351, 8, "and"), (265, 351, 8, "D4910."),
+            (532, 351, 8, "03/04/2020"),
+            (204, 363, 8, "View"), (230, 363, 8, "all"), (250, 363, 8, "limitations"),
+            (306, 363, 8, "&"), (312, 363, 8, "utiliz"),
+            (44, 380, 8, "Limitations"), (99, 380, 8, "apply"), (129, 380, 8, "to:"),
+            (204, 380, 8, "D0210,"), (240, 380, 8, "D0330"),
+            (204, 420, 8, "Footnote"),
+        ])
+
+    def test_dd_ins_utilization_column_is_not_limitation_text(self):
+        pages = [self._dd_ins_utilization_page()]
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_limitation(pages, "D0330"),
+            "Limited to any three D4355, and D4910.",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_service_history(
+                pages, ("D0210", "D0330"), "No History", years=None
+            ),
+            "DOS D0330 01/02/2025, 03/04/2020",
+        )
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_age_limit(pages, "D0330"), "No Age Limit"
+        )
+
+    def test_dd_ins_code_inside_limitation_is_not_a_heading(self):
+        # The wrapped line "D4355, and D4910." must not take the next table.
+        page = self._dd_ins_utilization_page()
+        following = [dict(word, top=word["top"] + 300, bottom=word["bottom"] + 300) for word in page]
+        self.assertEqual(
+            imagen_row_form._dd_ins_procedure_limitation([page + following], "D4355"), ""
+        )
+
+    def test_dd_ins_pano_history_reads_d0330(self):
+        with mock.patch.object(
+            imagen_row_form, "_read_pdf_text_and_words",
+            return_value=("D0330 100%\n", [], [self._dd_ins_utilization_page()]),
+        ), mock.patch.object(
+            imagen_row_form, "_ocr_image_only_pages_words", return_value=("", {})
+        ):
+            found = imagen_row_form.extract_dd_ins_fields_from_pdf_bytes(b"")[1]
+        self.assertEqual(found["pano_fmx"], "DOS D0330 01/02/2025, 03/04/2020")
+
+    def test_dd_ins_tooth_code_from_limitations_and_utilization_popup(self):
+        def popup(codes):
+            return self._dd_ins_words([
+                # The intro sentence also has "limitation" and "applies to".
+                (110, 134, 8, "limitation"), (300, 134, 8, "that"), (323, 134, 8, "it"),
+                (331, 134, 8, "applies"), (367, 134, 8, "to"),
+                (121, 172, 8, "Limitations"), (318, 172, 8, "Applies"), (357, 172, 8, "to"),
+                (450, 172, 8, "Utilization"), (587, 172, 8, "Age"),
+                (628, 172, 8, "Tooth"), (658, 172, 8, "Code"),
+                (121, 207, 8, "Once"), (319, 207, 8, codes[0]), (355, 207, 8, codes[1]),
+                (450, 207, 8, "Please"), (587, 207, 8, "No"),
+                (628, 207, 8, "02,"), (643, 207, 8, "03,"),
+                (628, 221, 8, "14,"), (643, 221, 8, "15"),
+                (110, 287, 8, "Current"),
+            ])
+
+        tooth_code = imagen_row_form._dd_ins_popup_tooth_code
+        self.assertEqual(tooth_code([popup(("D1351,", "D1353"))], "D1351"), "02, 03, 14, 15")
+        # Another procedure's pop-up is not used for sealants.
+        self.assertEqual(tooth_code([popup(("D2391,", "D2392"))], "D1351"), "")
+
+    def test_dd_ins_heading_code_from_close_ups(self):
+        def code(printed, *readings):
+            return imagen_row_form._dd_ins_heading_code(printed, lambda n: readings[n])
+
+        self.assertEqual(code("D239)", "D2391", ""), "D2391")
+        self.assertEqual(code("D43310", "D3310", "D43310"), "D3310")
+        self.assertEqual(code("DO120", "D0120", ""), "D0120")
+        # A word that looks like a code changes only when both reads agree.
+        self.assertEqual(code("D1551", "D1351", "D1351"), "D1351")
+        self.assertEqual(code("D1551", "D1351", "D1851"), "")
+        self.assertEqual(code("", "D4381", "D4381"), "D4381")
+        self.assertEqual(code("", "D4381", "D438"), "")
+
+    def test_dd_ins_correct_headings_replaces_and_adds(self):
+        words = self._dd_ins_words([(44, 40, 12, "D239)"), (724, 40, 12, "100%")])
+        text, pages = imagen_row_form._dd_ins_correct_headings(
+            "D239) 100%\nComments",
+            {3: words},
+            {3: [
+                ((32, 25, 777, 80), lambda n: "D2391"),
+                ((32, 125, 777, 180), lambda n: "D4381"),
+            ]},
+        )
+        self.assertEqual(text, "D2391 100%\nComments\nD4381")
+        self.assertEqual([w["text"] for w in pages[3]], ["D2391", "100%", "D4381"])
+        self.assertEqual(words[0]["text"], "D239)")
+
+    def test_dd_ins_heading_bands_found_by_color(self):
+        from PIL import Image, ImageDraw
+
+        image = Image.new("RGB", (842, 595), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((32, 100, 777, 155), fill=(208, 235, 202))
+        draw.rectangle((32, 300, 200, 355), fill=(208, 235, 202))  # too narrow
+        bands = imagen_row_form._dd_ins_heading_bands(image, 1.0)
+        self.assertEqual(len(bands), 1)
+        for value, expected in zip(bands[0], (32, 100, 777, 155)):
+            self.assertAlmostEqual(value, expected, delta=5)
+
+    def test_dd_ins_ortho_maximum_when_not_first_treatment_type(self):
+        text = (
+            "Calendar Individual Maximum Diagnostic Delta Dental PPO Dentist "
+            "$2,000.00 $100.00 $1,900.00\nRestorative\n"
+            "Lifetime Individual Maximum Diagnostic Delta Dental PPO Dentist "
+            "$1,500.00 $250.00 $1,250.00\n"
+            "Orthodontics Delta Dental Premier Dentist\nDeductibles\n"
+        )
+        amount = imagen_row_form._dd_ins_ortho_maximum_amount
+        self.assertEqual(amount(text, "amount"), "$1,500.00")
+        self.assertEqual(amount(text, "remaining"), "$1,250.00")
+        self.assertEqual(amount(text.replace("Orthodontics", "Periodontics")), "")
+
     def test_dd_ins_ortho_lifetime_maximum_row(self):
         text = (
             "Maximums\nType Treatment type Network Amount Used Remaining\n"
