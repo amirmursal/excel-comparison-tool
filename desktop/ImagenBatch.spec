@@ -10,6 +10,7 @@ tesseract = os.environ["TESSERACT_DIR"]
 datas = [
     (os.path.join(root, "imagen_mappings", "*.json"), "imagen_mappings"),
     (os.path.join(root, "desktop", "VERSION"), "desktop"),
+    (os.path.join(root, "desktop", "pages", "*.html"), "desktop/pages"),
     (os.path.join(tesseract, "tessdata", "eng.traineddata"), "tesseract/tessdata"),
     (os.path.join(tesseract, "tessdata", "osd.traineddata"), "tesseract/tessdata"),
     (os.path.join(tesseract, "tessdata", "configs"), "tesseract/tessdata/configs"),
@@ -23,7 +24,7 @@ a = Analysis(
     [os.path.join(root, "desktop", "app.py")],
     pathex=[root],
     datas=datas,
-    hiddenimports=["desktop.checks", "imagen_batch", "imagen_row_form"],
+    hiddenimports=["desktop.checks", "desktop.server", "desktop.session", "imagen_batch", "imagen_row_form"],
     excludes=["tkinter", "pandas", "matplotlib"],
 )
 exe = EXE(

@@ -1,0 +1,84 @@
+{# Added to the end of the web form page, which it does not change. #}
+<style>
+.sidebar, .upload-box, .hint, #preview-btn, #process-btn, #process-ev-btn { display:none !important; }
+.main-content { margin-left:0; padding:92px 28px 40px; }
+#batch-bar { position:fixed; inset:0 0 auto 0; z-index:900; display:flex; align-items:center; gap:10px; padding:12px 28px; background:#4f46b5; color:#fff; }
+#batch-bar div { flex:1; min-width:0; } #batch-bar small { display:block; opacity:.85; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#batch-bar button { padding:9px 16px; font-size:15px; background:#fff; color:#4f46b5; }
+#batch-bar button.quiet { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.6); }
+#batch-bar button:disabled { opacity:.6; }
+#batch-note { margin-bottom:16px; padding:11px 15px; border-radius:7px; background:#fff4dc; color:#7a4d00; } #batch-note[hidden] { display:none; }
+</style>
+<div id="batch-bar">
+  <button type="button" class="quiet" data-go="back">Back</button>
+  <div><b>{{ row.patient }}</b><small>{{ pdf }}</small></div>
+  <button type="button" class="quiet" data-go="open">Open PDF</button>
+  <button type="button" class="quiet" data-go="bv">Preview BV</button>
+  <button type="button" class="quiet" data-go="ev">Preview EV</button>
+  <button type="button" data-go="save">Save</button>
+</div>
+<script>
+(function () {
+  const url = '/rows/{{ row.row_id }}', bar = document.getElementById('batch-bar');
+  const saved = {{ values|tojson }}, notes = {{ row.plan_notes|tojson }}, warnings = {{ row.warnings|tojson }};
+  document.querySelector('.section h2').textContent = 'Check the details';
+  document.getElementById('pdf_source').value = {{ source|tojson }};
+  renderPlanNoteFields(notes);
+  notes.forEach(function (note) { document.getElementById(note.field).value = saved[note.field] || ''; });
+  {{ manual|tojson }}.forEach(function (key) { manualFields.add(key); });
+  syncManualFields();
+  if (warnings.length) {
+    const box = document.createElement('div'); box.id = 'batch-note'; box.setAttribute('role', 'alert');
+    box.textContent = warnings.join(' '); form.before(box);
+  }
+  fieldValidationOn = true;
+  const empty = showFieldValidation('bv');
+  if (empty) {
+    empty.scrollIntoView({ block:'center' });
+    empty.querySelector('input').focus({ preventScroll:true });
+  }
+  const contents = function () { return new URLSearchParams(formDataWithoutPdf()).toString(); };
+  let before = contents();
+  async function send(path) {
+    const answer = await fetch(url + path, { method:'POST', body:formDataWithoutPdf() });
+    if (answer.ok) return answer;
+    let text = 'Something went wrong. Please try again.';
+    try { text = (await answer.json()).error || text; } catch (error) {}
+    throw new Error(text);
+  }
+  async function save() {
+    let got = await (await send('/save')).json();
+    if (got.read_again) {
+      if (!confirm('In or Out changed, so the PDF is read again. Other changes you made for this patient are replaced. Continue?')) return;
+      setPreviewLoading(true, 'Reading the PDF again...');
+      got = await (await send('/save?read_again=1')).json();
+      before = contents(); location.reload(); return;
+    }
+    before = contents(); location.href = '/batch';
+  }
+  const work = {
+    save: save,
+    back: async function () { if (contents() === before || confirm('Leave without saving your changes?')) location.href = '/batch'; },
+    open: async function () { await send('/open'); },
+    bv: function () { return preview('bv'); },
+    ev: function () { return preview('ev'); }
+  };
+  async function preview(variant) {
+    const blob = await (await send('/preview/' + variant)).blob();
+    if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
+    previewObjectUrl = URL.createObjectURL(blob);
+    previewFrame.src = previewObjectUrl + '#navpanes=0';
+    document.getElementById('preview-title').textContent = variant.toUpperCase() + ' preview';
+    previewModal.classList.add('open'); previewModal.setAttribute('aria-hidden', 'false');
+  }
+  async function go(name) {
+    bar.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+    try { await work[name](); }
+    catch (error) { showStatus(error.message, 'error'); statusEl.scrollIntoView({ block:'center' }); }
+    finally { setPreviewLoading(false); bar.querySelectorAll('button').forEach(function (b) { b.disabled = false; }); }
+  }
+  bar.addEventListener('click', function (event) { if (event.target.dataset.go) go(event.target.dataset.go); });
+  // Enter in a field saves; the web page would make a PDF.
+  document.addEventListener('submit', function (event) { event.preventDefault(); event.stopImmediatePropagation(); go('save'); }, true);
+})();
+</script>

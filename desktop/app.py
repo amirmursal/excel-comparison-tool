@@ -1,10 +1,9 @@
-"""Imagen Batch desktop app.
+"""Imagen Batch desktop app: the window around the screens in server.py.
 
-Step 2 of specs/2026-12-26-desktop-batch-app: one window that checks whether
-the app works on this computer. The batch screens come in step 3.
+    ImagenBatch.exe                        the app
+    ImagenBatch.exe --self-test out.json   checks this computer, without a window
 
-    ImagenBatch.exe                        the window
-    ImagenBatch.exe --self-test out.json   the same checks without a window
+Spec: specs/2026-12-26-desktop-batch-app.
 """
 
 import json
@@ -16,35 +15,6 @@ FROZEN = getattr(sys, "frozen", False)
 ROOT = (
     sys._MEIPASS if FROZEN else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 )
-
-PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>Imagen Batch</title><style>
-body{font:16px "Segoe UI",system-ui,sans-serif;margin:0;padding:32px;color:#1f2937;background:#fff}
-h1{font-size:24px;margin:0 0 4px}p{color:#4b5563;margin:0 0 20px}
-li{padding:12px 0;border-bottom:1px solid #e5e7eb;list-style:none}ul{padding:0;margin:0 0 20px}
-small{display:block;color:#4b5563}.ok{color:#15803d}.bad{color:#b91c1c}#end{font-weight:600}
-</style></head><body><h1>Imagen Batch</h1><p>Version __VERSION__. This test version checks that
-the app works on this computer. It uses made-up data.</p><ul id="list"></ul>
-<div id="end" role="status">Checking, this can take a minute...</div><script>
-window.addEventListener('pywebviewready', async function () {
-  const end = document.getElementById('end');
-  try {
-    const results = await window.pywebview.api.run_checks();
-    results.forEach(function (r) {
-      const li = document.createElement('li'), mark = document.createElement('b'),
-        more = document.createElement('small');
-      mark.className = r.passed ? 'ok' : 'bad';
-      mark.textContent = r.passed ? 'OK  ' : 'Failed  ';
-      more.textContent = r.detail + ' (' + r.seconds + ' seconds)';
-      li.append(mark, r.title, more);
-      document.getElementById('list').append(li);
-    });
-    const good = results.every(function (r) { return r.passed; });
-    end.className = good ? 'ok' : 'bad';
-    end.textContent = good ? 'Everything works on this computer.'
-      : 'Something does not work. Please send a screenshot of this window.';
-  } catch (error) { end.className = 'bad'; end.textContent = 'The checks stopped: ' + error; }
-});</script></body></html>"""
-
 
 def use_bundled_ocr():
     """The installer brings its own Tesseract; nothing to install by hand."""
@@ -60,30 +30,76 @@ def version():
         return handle.read().strip()
 
 
-class Api:
-    """What the page can call."""
+def only_one(folder):
+    """Two open apps would overwrite each other's batch. Returns the lock, or
+    None when the app is already open."""
+    os.makedirs(folder, exist_ok=True)
+    handle = open(os.path.join(folder, "open.lock"), "a+")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
 
-    def run_checks(self):
-        from desktop.checks import run_checks
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
 
-        return run_checks()
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def file_dialog(window, kind):
+    import webview
+
+    if kind in ("pdfs", "out"):
+        chosen = window.create_file_dialog(webview.FileDialog.FOLDER)
+    else:
+        kinds = {"excel": "Excel (*.xlsx;*.xlsm)", "pdf": "PDF (*.pdf)"}
+        chosen = window.create_file_dialog(webview.FileDialog.OPEN, file_types=(kinds[kind],))
+    if not chosen:
+        return ""
+    return chosen if isinstance(chosen, str) else chosen[0]
+
+
+def self_test(report):
+    from desktop.checks import run_checks
+
+    results = run_checks()
+    with open(report, "w", encoding="utf-8") as handle:
+        json.dump({"version": version(), "results": results}, handle, indent=1)
+    return 0 if all(result["passed"] for result in results) else 1
 
 
 def main():
     use_bundled_ocr()
     if len(sys.argv) == 3 and sys.argv[1] == "--self-test":
-        results = Api().run_checks()
-        with open(sys.argv[2], "w", encoding="utf-8") as handle:
-            json.dump({"version": version(), "results": results}, handle, indent=1)
-        return 0 if all(result["passed"] for result in results) else 1
+        return self_test(sys.argv[2])
     import webview
 
-    webview.create_window(
-        "Imagen Batch", html=PAGE.replace("__VERSION__", version()), js_api=Api(),
-        width=720, height=620,
-    )
+    from desktop.server import create_app, serve
+    from desktop.session import Session, app_folder
+
+    lock = only_one(app_folder())
+    if lock is None:
+        webview.create_window(
+            "Imagen Batch", html="<p style='font:16px sans-serif;margin:32px'>Imagen Batch is "
+            "already open. Close this window and use the other one.</p>", width=460, height=180,
+        )
+        webview.start()
+        return 0
+    windows = []
+    app = create_app(Session(), lambda kind: file_dialog(windows[0], kind), version())
+    windows.append(webview.create_window(
+        "Imagen Batch", serve(app), width=1240, height=820, min_size=(900, 600), text_select=True,
+    ))
     webview.start()
-    return 0
+    # Closed. PDFs still being read are dropped; the batch can continue later.
+    for process in multiprocessing.active_children():
+        process.terminate()
+    os._exit(0)
 
 
 if __name__ == "__main__":

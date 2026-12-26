@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Imagen Batch</title>
+<style>
+:root { --ink:#1f2937; --soft:#5b6472; --line:#e2e5ec; --main:#4f46b5; --good:#166534; --bad:#b42318; --todo:#8a5a00; }
+* { box-sizing:border-box; }
+body { margin:0; font:15px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif; color:var(--ink); background:#f5f6fa; }
+header { background:var(--main); color:#fff; padding:14px 28px; display:flex; align-items:baseline; gap:14px; }
+header h1 { font-size:18px; margin:0; } header span { opacity:.85; }
+main { padding:24px 28px 40px; }
+h2 { font-size:20px; margin:0 0 4px; }
+p { margin:0; } .soft { color:var(--soft); }
+button { font:inherit; font-weight:600; padding:9px 18px; border-radius:7px; border:1px solid var(--main); background:var(--main); color:#fff; cursor:pointer; }
+button.plain { background:#fff; color:var(--main); border-color:#c9cce0; }
+button.small { padding:5px 11px; font-size:14px; }
+button:disabled { background:#e4e6ee; border-color:#e4e6ee; color:#7a8190; cursor:default; }
+button:focus-visible, select:focus-visible, input:focus-visible { outline:3px solid #a5b4fc; outline-offset:1px; }
+input, select { font:inherit; width:100%; padding:9px 11px; border:1px solid #b9bfcc; border-radius:7px; background:#fff; color:var(--ink); }
+.note { padding:11px 15px; border-radius:7px; margin:0 0 16px; background:#eef0ff; color:#312e81; }
+.note.bad { background:#fdeceb; color:var(--bad); } .note.good { background:#e8f5ec; color:var(--good); }
+[hidden] { display:none !important; }
+</style>
+{% block style %}{% endblock %}
+</head>
+<body>
+<header><h1>Imagen Batch</h1><span>{% block where %}{% endblock %}</span></header>
+<main>{% block page %}{% endblock %}</main>
+<script>
+async function post(url, data) {
+  const answer = await fetch(url, { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(data || {}) });
+  let body = {};
+  try { body = await answer.json(); } catch (error) {}
+  if (!answer.ok) throw new Error(body.error || 'Something went wrong. Please try again.');
+  return body;
+}
+function say(text, kind) {
+  const note = document.getElementById('note');
+  note.hidden = !text; note.textContent = text || ''; note.className = 'note ' + (kind || '');
+}
+</script>
+{% block script %}{% endblock %}
+</body>
+</html>

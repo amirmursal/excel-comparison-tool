@@ -332,6 +332,8 @@ def read_patient_pdf(path, source, link_values, network=""):
             "plan_notes": plan_notes,
             "warnings": [warning for warning in warnings if warning],
         }
+    except FileNotFoundError:
+        return {"error": "This PDF was moved or deleted."}
     except MemoryError:
         return {"error": "The computer ran out of memory reading this PDF."}
     except Exception as error:
@@ -462,19 +464,23 @@ def check_row(row, source):
     row.status = NEEDS_FIELDS if row.missing_bv or row.missing_ev else READY
 
 
-def update_row(row, source, changes):
-    """Save values typed by the user."""
-    manual = set(row.values.get("_manual_fields") or [])
-    for key, text in changes.items():
-        text = str(text or "").strip()
-        if key in form.DATE_FIELD_KEYS:
-            text = form._format_mmddyyyy(text)
-        if text == str(row.values.get(key) or ""):
-            continue
-        row.values[key] = text
-        manual.add(key) if text else manual.discard(key)
-    row.values["_manual_fields"] = sorted(manual)
+def save_values(row, source, values):
+    """Keep the values of the form after the user changed them. A changed
+    patient has to be exported again."""
+    if values != row.values:
+        row.exported = []
+    row.values = values
     check_row(row, source)
+
+
+def fill_by_hand(row, source, verified_by="", date_verified=""):
+    """Start an empty form for a PDF that cannot be read."""
+    if row.status != FAILED:
+        raise BatchError("Only a PDF that could not be read is filled in by hand.")
+    values = dict(row.link_values, pms_payer=form.PDF_SOURCE_PAYERS.get(source, ""))
+    filled, _updates = form.fill_missing_fields(values, {})
+    result = {"values": filled, "plan_notes": [], "warnings": [], "typed_network": False}
+    _apply_result(row, source, result, verified_by, date_verified)
 
 
 # --- Export -----------------------------------------------------------------
@@ -521,11 +527,11 @@ def export_row(row, source, out_folder, today=None):
 
 
 def export_batch(rows, source, out_folder, today=None):
-    """Export every Ready patient. Returns [(row, problem)] for the ones that
-    could not be saved."""
+    """Export every Ready patient who is not exported yet. Returns
+    [(row, problem)] for the ones that could not be saved."""
     problems = []
     for row in rows:
-        if row.status != READY:
+        if row.status != READY or row.exported:
             continue
         try:
             export_row(row, source, out_folder, today)

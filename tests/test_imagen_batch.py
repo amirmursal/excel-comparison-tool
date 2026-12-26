@@ -323,17 +323,29 @@ class ReviewAndExportTest(BatchTestCase):
         }]
         batch.check_row(row, "metlife")
         self.assertEqual(row.missing_bv, ["Endo D3310 Limitations"])
-        batch.update_row(row, "metlife", {"endo_d3310_limitations": "Once per tooth"})
+        batch.save_values(row, "metlife", {**row.values, "endo_d3310_limitations": "Once"})
         self.assertEqual(row.status, batch.READY)
 
-    def test_typed_values_are_marked(self):
-        row = self.ready_row(crowns_downgrade="")
-        batch.update_row(row, "metlife", {
-            "crowns_downgrade": "Yes", "basic": "x", "appointment_date": "1/2/2026",
-        })
-        self.assertEqual(row.values["_manual_fields"], ["appointment_date", "crowns_downgrade"])
-        self.assertEqual(row.values["appointment_date"], "01/02/2026")
-        self.assertEqual(row.status, batch.READY)
+    def test_exported_once_until_it_changes(self):
+        row = self.ready_row()
+        for expected in (2, 2):
+            self.assertEqual(batch.export_batch([row], "metlife", self.folder, DAY), [])
+            self.assertEqual(len(os.listdir(os.path.dirname(row.exported[0]))), expected)
+        batch.save_values(row, "metlife", dict(row.values))
+        self.assertTrue(row.exported)
+        batch.save_values(row, "metlife", {**row.values, "basic": "80%"})
+        self.assertEqual((row.status, row.exported), (batch.READY, []))
+
+    def test_fill_by_hand(self):
+        row = self.rows_for("Doe, Jane")[0]
+        with self.assertRaises(batch.BatchError):
+            batch.fill_by_hand(row, "metlife")
+        row.status = batch.FAILED
+        batch.fill_by_hand(row, "metlife", "Tester", "2026-01-02")
+        self.assertEqual(row.status, batch.NEEDS_FIELDS)
+        self.assertEqual(row.values["pms_payer"], "MetLife")
+        self.assertEqual(row.values["date_verified"], "01/02/2026")
+        self.assertIn("Basic", row.missing_bv)
 
     def test_export_names_and_never_overwrites(self):
         row = self.ready_row()

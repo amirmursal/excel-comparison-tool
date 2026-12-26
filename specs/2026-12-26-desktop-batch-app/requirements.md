@@ -1,6 +1,7 @@
 # [AI-DRAFT] Desktop Batch App: Requirements
 
-Status: **approved 2026-12-26. Step 1 (batch engine) is built; step 2 (installer) is being tested.**
+Status: **approved 2026-12-26. Step 1 (batch engine) is built; step 2 (installer) works on Windows; step 3 (screens) is built and waits for a
+test on Windows. Step 4 (updates) is not started.**
 
 ## Goal
 
@@ -18,7 +19,8 @@ computer, so the server does no work.
    choice, plus the PDFs that belong to nobody. Nothing is read yet.
 3. **Process:** PDFs are read about 4 at a time, with a progress count and Cancel.
 4. **Review:** a table shows each patient as Ready, Needs fields or Failed.
-   Clicking a row opens the same form as today, already filled, with Save.
+   The button in a row opens the same form as today, already filled, with Save,
+   Open PDF and previews. A PDF that cannot be read can be filled in by hand.
 5. **Export:** BV and EV are saved for each patient who is ready.
 
 ## Rules
@@ -57,8 +59,9 @@ computer, so the server does no work.
 - PDFs, the Excel and patient details never leave the computer.
 - The app goes online only to check for and download updates.
 - Working data is deleted after export or when the batch is closed. After a crash
-  the user can continue or discard the batch at the next start.
-- Log files hold no patient names, dates of birth or IDs.
+  or after closing the app the user can continue or discard the batch.
+- The app writes no log files.
+- The screens are served only inside the computer, and only to the app window.
 
 ## Out of scope
 

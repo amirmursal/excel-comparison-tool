@@ -17,7 +17,7 @@ payer, and stays unchanged.
 **Try it:** run the MetLife sample batch from the command line; the command is at
 the top of `imagen_batch.py`.
 
-## Step 2: Small Windows installer
+## Step 2: Small Windows installer (done)
 
 Done early because this is the riskiest part. One empty window plus one OCR
 test, built by GitHub Actions on Windows. The installer includes Python and the
@@ -29,10 +29,11 @@ The web app uses none of them.
 
 **Try it:** install it on a Windows laptop, then on one of the users' computers.
 
-## Step 3: Batch screens
+## Step 3: Batch screens (built, test on Windows)
 
 Start, Check, Process, Review and Export, in a desktop window. The screens are
 web pages served only inside the computer, so the current form is reused.
+Files: `desktop/session.py`, `desktop/server.py`, `desktop/pages/`.
 
 **Try it:** a full MetLife batch on Windows.
 

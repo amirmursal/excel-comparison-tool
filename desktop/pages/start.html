@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block where %}Version {{ version }}{% endblock %}
+{% block style %}<style>
+form { background:#fff; border:1px solid var(--line); border-radius:10px; padding:24px; max-width:680px; }
+form > div { margin-bottom:18px; } label { display:block; font-weight:600; margin-bottom:5px; }
+.path { display:flex; gap:10px; } .path input { background:#f7f8fb; } .path button { white-space:nowrap; }
+.two { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+.saved { max-width:680px; display:flex; align-items:center; gap:12px; } .saved p { flex:1; }
+small { display:block; margin-top:4px; }
+</style>{% endblock %}
+{% block page %}
+{% if saved %}
+<div class="note saved" id="saved">
+  <p><b>You have an unfinished {{ saved.carrier }} batch</b><br>{{ saved.patients }} patient{{ '' if saved.patients == 1 else 's' }}, {{ saved.excel }}</p>
+  <button type="button" id="resume">Continue</button>
+  <button type="button" class="plain" id="discard">Delete it</button>
+</div>
+{% endif %}
+<div id="note" class="note" role="alert" hidden style="max-width:680px"></div>
+<form id="start">
+  <h2>New batch</h2><p class="soft" style="margin-bottom:18px">One carrier at a time.</p>
+  <div><label for="source">Carrier</label><select id="source" required>
+    <option value="">Choose a carrier</option>
+    {% for item in carriers %}<option value="{{ item.key }}" data-network="{{ 1 if item.network else 0 }}">{{ item.label }}</option>{% endfor %}
+  </select></div>
+  <div id="network-box" hidden><label for="network">Provider Network Status</label><select id="network">
+    <option value="">Choose In or Out</option><option>In-Network</option><option>Out-of-Network</option>
+  </select><small class="soft" id="network-help"></small></div>
+  <div><label for="excel">Allocation Excel</label><div class="path"><input id="excel" readonly placeholder="Nothing chosen"><button type="button" class="plain" data-pick="excel">Choose file</button></div></div>
+  <div><label for="pdfs">Folder with the PDFs</label><div class="path"><input id="pdfs" readonly placeholder="Nothing chosen"><button type="button" class="plain" data-pick="pdfs">Choose folder</button></div>
+    <small class="soft">Each PDF name starts with the patient name, as in the Excel: Doe, Jane.pdf</small></div>
+  <div class="two"><div><label for="verified_by">Verified By</label><input id="verified_by" value="{{ verified_by }}" autocomplete="off"></div>
+  <div><label for="date_verified">Date Verified</label><input id="date_verified" type="date" value="{{ today }}"></div></div>
+  <button id="go">Next</button>
+</form>
+{% endblock %}
+{% block script %}<script>
+const el = function (id) { return document.getElementById(id); };
+el('source').addEventListener('change', function () {
+  const needed = this.selectedOptions[0].dataset.network === '1';
+  el('network-box').hidden = !this.value; el('network').value = '';
+  el('network').options[0].textContent = needed ? 'Choose In or Out' : 'Use what the PDF says';
+  el('network-help').textContent = needed
+    ? 'Needed to read these PDFs. You can change it for one patient later.'
+    : 'Optional. Used only when the PDF does not print it.';
+});
+document.querySelectorAll('[data-pick]').forEach(function (button) {
+  button.addEventListener('click', async function () {
+    try { const got = await post('/pick/' + button.dataset.pick); if (got.path) el(button.dataset.pick).value = got.path; }
+    catch (error) { say(error.message, 'bad'); }
+  });
+});
+el('start').addEventListener('submit', async function (event) {
+  event.preventDefault();
+  if (el('saved') && !confirm('This replaces your unfinished batch. Continue?')) return;
+  const data = {};
+  ['source','network','excel','pdfs','verified_by','date_verified'].forEach(function (id) { data[id] = el(id).value; });
+  el('go').disabled = true;
+  try { await post('/start', data); location.href = '/batch'; }
+  catch (error) { say(error.message, 'bad'); el('go').disabled = false; scrollTo(0, 0); }
+});
+if (el('saved')) {
+  el('resume').addEventListener('click', async function () {
+    try { await post('/resume'); location.href = '/batch'; } catch (error) { say(error.message, 'bad'); }
+  });
+  el('discard').addEventListener('click', async function () {
+    if (!confirm('Delete the unfinished batch? Your Excel and PDFs stay.')) return;
+    try { await post('/close'); el('saved').remove(); } catch (error) { say(error.message, 'bad'); }
+  });
+}
+</script>{% endblock %}

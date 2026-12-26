@@ -8,7 +8,8 @@
       two PDFs for one patient, PDF for nobody.
 - [x] One broken PDF: the others still finish.
 - [x] Export: folder name, file names, "(2)" on the second export.
-- [ ] Logs hold no patient details.
+- [x] No patient details are left after export or Close batch.
+- [x] The screens refuse any program without the key.
 - [x] All existing tests still pass.
 
 ## By hand, with the sample batches
@@ -16,7 +17,7 @@
 - [x] MetLife: 6 matched, 1 missing PDF.
 - [x] The same PDF gives the same values in the engine and on the web form
       (one or more samples of each carrier that has one).
-- [ ] Fix a field in Review, export, and see it in the PDF.
+- [x] Fix a field in Review, export, and see it in the PDF.
 - [x] Denticon: the payer comes from the PDF.
 - [ ] Cancel halfway, and close the app halfway: the batch can continue.
 

@@ -78,11 +78,60 @@ def check_batch():
     return f"4 PDFs, {imagen_batch.default_workers()} at a time"
 
 
+def check_screens():
+    """A made-up patient through every screen: start, process, review, export."""
+    from openpyxl import Workbook
+
+    from desktop.server import create_app
+    from desktop.session import Session
+
+    with tempfile.TemporaryDirectory() as folder:
+        excel, out = os.path.join(folder, "a.xlsx"), os.path.join(folder, "out")
+        os.mkdir(out)
+        book = Workbook()
+        book.active.append(["Link"])
+        book.active.append(["http://localhost/?patient_name=Doe%2C+Jane&pms_patient_id=1"])
+        book.save(excel)
+        with open(os.path.join(folder, "Doe, Jane.pdf"), "wb") as handle:
+            handle.write(_picture_pdf(["Benefits for Jane Doe"] * 10)[1])
+        session = Session(os.path.join(folder, "work"))
+        app = create_app(session, lambda kind: out)
+        client = app.test_client()
+        base = {"base_url": "http://127.0.0.1"}
+
+        def step(answer, *expected):
+            if answer.status_code not in (expected or (200,)):
+                raise RuntimeError(f"{answer.request.path}: {answer.status_code}")
+            return answer
+
+        step(client.get("/?key=" + app.config["KEY"], **base), 302)
+        step(client.get("/", **base))
+        step(client.post("/start", json={
+            "source": "ucci", "verified_by": "Test", "date_verified": "2026-01-02",
+            "excel": excel, "pdfs": folder,
+        }, **base))
+        step(client.get("/batch", **base))
+        step(client.post("/process", **base))
+        session.worker.join(120)
+        step(client.get("/rows/1", **base))
+        values = {key: "x" for key in form.ALL_FORM_FIELD_KEYS}
+        values.update(
+            patient_name="Doe, Jane", appointment_date="01/02/2026",
+            effective_date_of_plan="01/02/2026", date_verified="01/02/2026",
+        )
+        step(client.post("/rows/1/save", data=values, **base))
+        result = step(client.post("/export", **base)).get_json()["result"]
+        if result["saved"] != 1 or len(os.listdir(result["folder"])) != 2:
+            raise RuntimeError("the export is not complete")
+    return "start, process, review and export"
+
+
 CHECKS = (
     ("Carrier mappings", check_carriers),
     ("Read text from a picture (OCR)", check_ocr),
     ("Create the output PDFs", check_output_pdf),
     ("Read several PDFs at once", check_batch),
+    ("All screens", check_screens),
 )
 
 
