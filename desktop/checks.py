@@ -1,0 +1,101 @@
+"""Does this computer have all that the batch needs? Uses made-up data only."""
+
+import io
+import os
+import tempfile
+import time
+
+import imagen_batch
+import imagen_row_form as form
+
+OCR_TEXT = "IMAGEN BATCH TEST 2026"
+
+
+def _picture_pdf(lines):
+    """A PDF page that is only a picture, like a scanned print."""
+    from PIL import Image, ImageDraw, ImageFont
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    picture = Image.new("RGB", (1700, 2200), "white")
+    draw = ImageDraw.Draw(picture)
+    font = ImageFont.load_default(size=48)
+    for number, line in enumerate(lines):
+        draw.text((120, 120 + 80 * number), line, fill="black", font=font)
+    out = io.BytesIO()
+    page = canvas.Canvas(out, pagesize=(612, 792))
+    page.drawImage(ImageReader(picture), 0, 0, 612, 792)
+    page.save()
+    return picture, out.getvalue()
+
+
+def check_carriers():
+    count = len(form.CARRIER_MAPPINGS)
+    if count < 12:
+        raise RuntimeError(f"only {count} carriers were found")
+    return f"{count} carriers"
+
+
+def check_ocr():
+    import pytesseract
+
+    picture, _pdf = _picture_pdf([OCR_TEXT])
+    text = " ".join(pytesseract.image_to_string(picture).split())
+    if text != OCR_TEXT:
+        raise RuntimeError(f"read {text!r}")
+    return f"Tesseract {str(pytesseract.get_tesseract_version()).split()[0]}"
+
+
+def check_output_pdf():
+    import pdfplumber
+
+    values = {key: "x" for key in form.ALL_FORM_FIELD_KEYS}
+    values["patient_name"] = "Doe, Jane"
+    for variant in ("bv", "ev"):
+        data = form.build_output_pdf_bytes(values, variant=variant, source="metlife")
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            if "Doe, Jane" not in (pdf.pages[0].extract_text() or ""):
+                raise RuntimeError(f"the {variant.upper()} PDF is not right")
+    return "BV and EV"
+
+
+def check_batch():
+    """Four scanned pages at once, each read in its own process."""
+    names = ["Doe, Jane", "Roe, Ann", "Poe, Al", "Lee, Kim"]
+    with tempfile.TemporaryDirectory() as folder:
+        rows = []
+        for number, name in enumerate(names, 1):
+            last, first = name.split(", ")
+            lines = [f"Benefits for {first} {last}"] + ["Plan information for this patient"] * 20
+            with open(os.path.join(folder, f"{name}.pdf"), "wb") as handle:
+                handle.write(_picture_pdf(lines)[1])
+            rows.append(imagen_batch.BatchRow(number, "", {"patient_name": name}))
+        imagen_batch.match_pdfs(rows, folder, "ucci")
+        imagen_batch.read_batch(rows, "ucci")
+        for row in rows:
+            if row.status != imagen_batch.NEEDS_FIELDS or row.warnings:
+                raise RuntimeError(row.message or "; ".join(row.warnings) or row.status)
+    return f"4 PDFs, {imagen_batch.default_workers()} at a time"
+
+
+CHECKS = (
+    ("Carrier mappings", check_carriers),
+    ("Read text from a picture (OCR)", check_ocr),
+    ("Create the output PDFs", check_output_pdf),
+    ("Read several PDFs at once", check_batch),
+)
+
+
+def run_checks():
+    results = []
+    for title, check in CHECKS:
+        started = time.monotonic()
+        try:
+            detail, passed = check(), True
+        except Exception as error:
+            detail, passed = f"{type(error).__name__}: {error}", False
+        results.append({
+            "title": title, "passed": passed, "detail": detail,
+            "seconds": round(time.monotonic() - started, 1),
+        })
+    return results

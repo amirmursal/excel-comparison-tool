@@ -1,0 +1,87 @@
+# Builds the Windows installer of the desktop app. The web app does not use this.
+# Start it on GitHub: Actions > Desktop build > Run workflow. The installer is
+# under "Artifacts" of the finished run.
+name: Desktop build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            desktop/requirements.txt
+
+      - name: Install Tesseract OCR
+        run: |
+          choco install tesseract --version 5.5.3.20260724 -y --no-progress
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $dir = "C:\Program Files\Tesseract-OCR"
+          if (-not (Test-Path "$dir\tesseract.exe")) { throw "Tesseract is not in $dir" }
+          "TESSERACT_DIR=$dir" >> $env:GITHUB_ENV
+          $dir >> $env:GITHUB_PATH
+
+      - name: Install packages
+        run: |
+          pip install -r requirements.txt -r desktop/requirements.txt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Run all tests
+        env:
+          PYTHONUTF8: "1"
+        run: python -m unittest discover -s tests
+
+      - name: Build the app
+        run: pyinstaller --noconfirm desktop/ImagenBatch.spec
+
+      - name: Build the installer
+        run: |
+          $version = (Get-Content desktop/VERSION).Trim()
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" desktop\installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      # The installed app must work with its own Tesseract, so the build
+      # machine's copy is hidden first.
+      - name: Install it and check the installed app
+        timeout-minutes: 10
+        run: |
+          Rename-Item $env:TESSERACT_DIR "Tesseract-hidden"
+          $setup = (Get-Item dist\ImagenBatch-Setup-*.exe).FullName
+          $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru
+          if ($p.ExitCode) { throw "Installer ended with $($p.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\ImagenBatch\ImagenBatch.exe"
+          $report = "$env:RUNNER_TEMP\self-test.json"
+          $p = Start-Process $app "--self-test `"$report`"" -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($p.ExitCode) { throw "Self-test ended with $($p.ExitCode)" }
+          # The window itself must open and stay open.
+          $p = Start-Process $app -PassThru
+          Start-Sleep 20
+          $p.Refresh()
+          if ($p.HasExited) { throw "The window closed by itself ($($p.ExitCode))" }
+          "Window title: $($p.MainWindowTitle)"
+          if ($p.MainWindowTitle -ne "Imagen Batch") { throw "The window did not open" }
+          Stop-Process -Id $p.Id -Force
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ImagenBatch-Setup
+          path: dist/ImagenBatch-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14

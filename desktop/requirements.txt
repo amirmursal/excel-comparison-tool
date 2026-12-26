@@ -1,0 +1,13 @@
+# Desktop app only. The web server installs ../requirements.txt.
+# The first group must have the same versions as there, so both read a PDF the
+# same way (checked by tests/test_desktop.py).
+Flask==3.1.2
+openpyxl==3.1.5
+numpy==1.26.4
+pdfplumber==0.11.7
+reportlab==4.2.5
+pytesseract==0.3.13
+
+pywebview==6.2.1
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
