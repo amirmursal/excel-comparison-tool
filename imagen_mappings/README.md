@@ -45,7 +45,12 @@ patient in the file name picks the member), `network_from_status` (Provider Netw
 | `service_block` | ruled block per service with the codes in its first cell: `code` / `codes`; `part` `percent` (F14 / F15 / F16 for the block's Unit), `frequency`, `info` (`line` picks one of its lines), `history` or `shared`. Empty when the code is not printed |
 | `service_row` | row of a Contributing Procedures / Service / Benefit Type / Frequency table: `service` (regex, written without spaces); `part` `percent` (F14 / F15 / F16 for its Benefit Type), `frequency`, `info` or `codes` |
 | `next_eligible` | `Next Eligible on MM/DD/YYYY` from the lines named in `rows`, `after` |
-| `field` | the value already read for `field` (`"F9"`), mostly inside `remaining` |
+| `code_row` | table with one row per code (code, name, Covered, Allowance, Coverage %, Limitation, Applied to Deductible / Maximum): `code` / `codes`; `part` `percent`, `limitation`, `deductible`, `maximum` or `shared`; `after` skips rows before that title. For `limitation`: `drop` / `pick` choose `~` pieces, `drop_part` leaves out whole `\|` parts |
+| `code_rows_where` | `names` (`{"D2140": "Basic"}`) of the codes whose `part` matches `matches`; `none`, `prefix`, `with_value` |
+| `code_history` | start dates of `codes` in a Start / End / Procedure table (`DOS D0120 12/07/2026, …`); `empty` when the table titled `printed` lists none |
+| `under_label` | lines under `label` in its own column: `width` in points, up to `lines` lines; `page` (regex) must be on the page |
+| `first_of` | the first of `rules` that finds a value |
+| `field` | the value already read for `field` (`"F9"`), mostly inside `remaining`; `when` (regex) only if the text has it |
 | `remaining` | field `of` (`"F6"`) minus the amount read by rule `less`, never below `$0.00` |
 
 ## Carriers read by Python

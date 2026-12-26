@@ -8566,6 +8566,7 @@ class _MappedDocument:
     member = ""
     procedure_blocks = None
     service_rows = None
+    code_rows = None
     _tables = None
 
     @property
@@ -9460,7 +9461,10 @@ def _mapped_rule_next_eligible(doc, rule, values):
 
 
 def _mapped_rule_field(doc, rule, values):
-    """The value already read for another field, e.g. {"field": "F9"}."""
+    """The value already read for another field, e.g. {"field": "F9"}. With
+    "when" (regex) only if the PDF text has it."""
+    if rule.get("when") and not re.search(rule["when"], doc.text, re.IGNORECASE):
+        return ""
     return str(values.get(IMAGEN_F_FIELD_KEYS.get(_mapped_field_number(rule["field"]), ""), "") or "")
 
 
@@ -9495,6 +9499,192 @@ def _mapped_block_history(cells):
     return "; ".join(dict.fromkeys(" ".join(cell.split()) for cell in cells))
 
 
+def _mapped_code_rows(doc, after):
+    """{code: cells} of ruled tables with one row per procedure code:
+    code, name, Covered, Allowance, Coverage %, Limitation, Applied to
+    Deductible, Applied to Maximum. Rows before the title matching "after"
+    are skipped (a code can also be listed in an earlier section).
+    """
+    if doc.code_rows is None:
+        doc.code_rows = {}
+    if after not in doc.code_rows:
+        rows = {}
+        started = not after
+        for table in doc.tables:
+            for cells in table:
+                cells = [" ".join(str(cell or "").split()) for cell in cells]
+                first = cells[0] if cells else ""
+                if not started:
+                    started = bool(re.match(after, first, re.IGNORECASE))
+                elif re.fullmatch(r"D\d{4}", first) and len(cells) >= 3:
+                    rows.setdefault(first, cells + [""] * (8 - len(cells)))
+        doc.code_rows[after] = rows
+    return doc.code_rows[after]
+
+
+def _mapped_code_limitation(text, rule):
+    """Limitation cell without its network: "In Network | 2 Per Calendar Year ~
+    All Members To Any Age". "drop" (regex) leaves out "~" pieces, "drop_part"
+    whole "|" parts; "pick" keeps only the pieces that match. A repeated part
+    is written once. Nothing left gives "No Frequency" ("" with "pick").
+    """
+    def matches(name, value):
+        return bool(rule.get(name)) and bool(re.search(rule[name], value, re.IGNORECASE))
+
+    parts = []
+    for part in text.split("|"):
+        if matches("drop_part", part):
+            continue
+        pieces = [piece.strip() for piece in part.split("~")]
+        pieces = [
+            piece for piece in pieces
+            if piece
+            and not re.fullmatch(
+                r"(?:in|out[- ]of)[- ]network|no frequency limitation", piece, re.IGNORECASE
+            )
+            and not matches("drop", piece)
+            and (not rule.get("pick") or matches("pick", piece))
+        ]
+        value = " ~ ".join(pieces)
+        if value and value not in parts:
+            parts.append(value)
+    return " | ".join(parts) or ("" if rule.get("pick") else "No Frequency")
+
+
+def _mapped_code_row_value(cells, part, rule):
+    if part in {"deductible", "maximum"}:
+        return cells[6 if part == "deductible" else 7]
+    if re.match(r"no\b", cells[2], re.IGNORECASE):
+        return "Not Covered"
+    if part == "percent":
+        return cells[4]
+    return _mapped_code_limitation(cells[5], rule)
+
+
+def _mapped_rule_code_row(doc, rule, values):
+    """Procedure "code" / "codes" in a table with one row per code (see
+    _mapped_code_rows). "part": "percent", "limitation", "deductible",
+    "maximum" (Yes / No) or "shared" (Yes when the codes have the same
+    limitation). "Not Covered" when the row says No Coverage, "" when a code
+    is not printed. Different values give "D1110-100%, D1120-80%".
+    """
+    rows = _mapped_code_rows(doc, rule.get("after", ""))
+    codes = rule.get("codes") or [rule["code"]]
+    part = rule.get("part", "percent")
+    if part == "shared":
+        limits = {_mapped_code_row_value(rows[c], "limitation", rule) for c in codes if c in rows}
+        if any(code not in rows for code in codes):
+            return ""
+        return "Yes" if len(limits) == 1 else "No"
+    return _dd_ins_codes_value(
+        [(code, _mapped_code_row_value(rows[code], part, rule)) for code in codes if code in rows]
+    )
+
+
+def _mapped_rule_code_rows_where(doc, rule, values):
+    """Names of the codes in "names" ({"D2140": "Basic"}) whose "part" (see
+    code_row) matches the regex "matches". "none" when the rows are printed
+    but none matches; "prefix" goes before the names; "with_value" adds the
+    value after each name.
+    """
+    rows = _mapped_code_rows(doc, rule.get("after", ""))
+    names = []
+    seen = False
+    for code, name in rule["names"].items():
+        if code not in rows:
+            continue
+        seen = True
+        value = _mapped_code_row_value(rows[code], rule.get("part", "limitation"), rule)
+        if re.search(rule["matches"], value, re.IGNORECASE):
+            names.append(f"{name} {value}" if rule.get("with_value") else name)
+    if names:
+        return str(rule.get("prefix", "")) + ", ".join(names)
+    return str(rule.get("none", "")) if seen else ""
+
+
+def _mapped_read_code(token):
+    """Procedure code from an OCR token ("DO120", "po274"), else ""."""
+    digits = str(token)[1:].translate(str.maketrans("OoQIl|SB", "00011158"))
+    if re.match(r"[DdPpBbO0]", str(token)) and re.fullmatch(r"\d{4}", digits):
+        return "D" + digits
+    return ""
+
+
+def _mapped_rule_code_history(doc, rule, values):
+    """Start dates of "codes" in a "Start | End | Procedure" history table,
+    newest first: "DOS D0120 12/07/2026, 05/22/2026, D0140 08/03/2026".
+    "empty" is used when the table titled "printed" (regex) is in the PDF
+    but lists none of the codes.
+    """
+    dates = {}
+    row = re.compile(r"\b(\d{2}/\d{2}/\d{4})\b.{0,12}?\b\d{2}/\d{2}/\d{4}\s+(\S{5})(?=\s|$)")
+    for line in doc.lines:
+        match = row.search(line)
+        code = _mapped_read_code(match.group(2)) if match else ""
+        if code in rule["codes"]:
+            dates.setdefault(code, set()).add(match.group(1))
+    parts = [
+        code + " " + ", ".join(
+            sorted(dates[code], key=lambda d: (d[6:], d[:2], d[3:5]), reverse=True)
+        )
+        for code in rule["codes"] if code in dates
+    ]
+    if parts:
+        return "DOS " + ", ".join(parts)
+    printed = any(re.search(rule["printed"], line, re.IGNORECASE) for line in doc.lines)
+    return str(rule.get("empty", "")) if printed else ""
+
+
+def _mapped_rule_under_label(doc, rule, values):
+    """Lines printed under "label" in its own column: "width" points wide, up
+    to "lines" lines, ending at a gap. "page" (regex) must be on the page.
+    """
+    label = str(rule["label"]).lower().split()
+    for words in doc.pages:
+        if rule.get("page") and not re.search(
+            rule["page"], " ".join(str(word["text"]) for word in words), re.IGNORECASE
+        ):
+            continue
+        for row in _cluster_word_rows(words):
+            row = sorted(row, key=lambda word: float(word["x0"]))
+            tokens = [str(word["text"]).lower() for word in row]
+            start = next(
+                (n for n in range(len(tokens)) if tokens[n:n + len(label)] == label), None
+            )
+            if start is None:
+                continue
+            left = float(row[start]["x0"]) - 3
+            bottom = float(row[start]["top"])
+            column = [
+                word for word in words
+                if left <= float(word["x0"]) < left + float(rule["width"])
+                and float(word["top"]) > bottom + 4
+            ]
+            lines = []
+            for below in sorted(
+                _cluster_word_rows(column), key=lambda r: min(float(w["top"]) for w in r)
+            ):
+                top = min(float(word["top"]) for word in below)
+                if top - bottom > 22 or len(lines) == int(rule.get("lines", 3)):
+                    break
+                below = sorted(below, key=lambda word: float(word["x0"]))
+                lines.append(" ".join(str(word["text"]) for word in below))
+                bottom = top
+            return "\n".join(lines)
+    return ""
+
+
+def _mapped_rule_first_of(doc, rule, values):
+    """Value of the first of "rules" that finds one."""
+    for option in rule["rules"]:
+        value = _mapped_apply_post(
+            _MAPPED_RULES[option["type"]](doc, option, values), option, values
+        )
+        if value:
+            return value
+    return ""
+
+
 _MAPPED_RULES = {
     "label": _mapped_rule_label,
     "regex": _mapped_rule_regex,
@@ -9515,6 +9705,11 @@ _MAPPED_RULES = {
     "service_row": _mapped_rule_service_row,
     "next_eligible": _mapped_rule_next_eligible,
     "field": _mapped_rule_field,
+    "code_row": _mapped_rule_code_row,
+    "code_rows_where": _mapped_rule_code_rows_where,
+    "code_history": _mapped_rule_code_history,
+    "under_label": _mapped_rule_under_label,
+    "first_of": _mapped_rule_first_of,
 }
 
 

@@ -4348,6 +4348,149 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(mappings["child"]["fields"]["F2"]["value"], "c")
         self.assertEqual(mappings["base"]["fields"]["F2"]["value"], "b")
 
+    UCCI_TEXT = (
+        "12/01/2026 12/01/2026 DO120\n"
+        "06/02/2026 x3 06/02/2026 po120 F9\n"
+        "05/03/2026 05/03/2026 D0140\n"
+        "05/03/2026 05/03/2026 D7230 32\n"
+        "Service History\n"
+        "Payor ID\n"
+        "SAMPLE PROGRAM 12 MONTHS Dental Claims\n"
+        "11111, 22222, or XX003\n"
+        "Member ID 000111222001\n"
+        "12/01/2026 12/01/2026 D0120\n"
+        "Deductibles\n"
+        "No deductible applied to the current\n"
+        "Maximums\n"
+        "Cost Share\n"
+        "$400.00 Applied $1,500.00 Total\n"
+        "$1,100.00 Remaining\n"
+        "LIFETIME SVC DOLLAR MAX\n"
+        "Related Procedures\n"
+        "Orthodontics\n"
+        "$500.00 Applied $2,000.00Total\n"
+        "$1,500.00 Remaining\n"
+        "Canceled Enrollment Benefits All Members To Any Age ~ Ortho Related\n"
+        "In-Network Group Network Claims Address Payor ID\n"
+        "Family Deductible: $150\n"
+        "Individual Deductible: $50\n"
+        "Individual Maximum: $900 Per Lifetime ~ In network ~ Accident Related\n"
+        "Individual Maximum: $2,000 Per Lifetime ~ In network ~ Ortho Related\n"
+        "Individual Maximum: $1,500 Per Calendar Year ~ In network\n"
+        "Missing Tooth Clause - will not apply\n"
+        "Cob Primary Determination | Standard Calculation Method ~ All Claims\n"
+        "Seat (cementation/insertion) date should be reported as the Date of Service.\n"
+    )
+
+    def _ucci_read(self, text=None, changes=None):
+        def row(code, percent, limit, deductible="No", maximum="Yes"):
+            return [code, "Name", "Yes", "$10.00", percent, limit, deductible, maximum]
+
+        rows = {
+            "D0120": row("D0120", "100%", "In Network | 2 Per\nCalendar Year", maximum="No"),
+            "D0210": row("D0210", "100%", "In Network | No\nFrequency Limitation"),
+            "D0330": row("D0330", "100%", "In Network | 1 Per 5 Years"),
+            "D1110": row("D1110", "100%", "In Network | 3 Per\nCalendar Year ~ In\nCombination With\nPeriodontal Maintenance", maximum="No"),
+            "D1120": row("D1120", "80%", "In Network | 3 Per\nCalendar Year", maximum="No"),
+            "D1206": row("D1206", "100%", "In Network | 2 Per\nCalendar Year ~ All\nMembers To Any Age"),
+            "D1351": row("D1351", "100%", "In Network | 1 Per Tooth\n~ Per 3 Years ~ Under\n19 Years Of Age ~\nPermanent Molars"),
+            "D2140": row("D2140", "80%", "In Network | 1 Per 24\nMonths", "Yes"),
+            "D2391": row("D2391", "80%", "In Network | 1 Per 24\nMonths | No Alternate\nBenefit"),
+            "D2740": row("D2740", "50%", "In Network | Alternate\nBenefit Provision ~ Will\nApply | 1 Per Tooth ~ Per\n5 Years"),
+            "D3310": row("D3310", "50%", "In Network"),
+            "D4341": row("D4341", "80%", "In Network | 1 Per 24\nMonths"),
+            "D4910": row("D4910", "80%", "In Network | 4 Per\nCalendar Year ~ In\nCombination With\nRoutine Cleanings"),
+            "D5110": row("D5110", "50%", "In Network | 1 Per 5\nYears | 1 Per 5 Years", "Yes"),
+            "D7953": ["D7953", "Bone Graft", "No Coverage", None, None, None, None, None],
+            "D8080": row("D8080", "50%", "In Network"),
+        }
+        rows.update(changes or {})
+        doc = self._mapped_doc(self.UCCI_TEXT if text is None else text, [self._ucci_header()])
+        doc._tables = [
+            [["Wellness Benefits (Additional Benefits)"] + [None] * 7,
+             row("D4341", "100%", "All Eligible Medical\nConditions")],
+            [["Benefit Details by Procedure"] + [None] * 7]
+            + [cells for cells in rows.values() if cells],
+        ]
+        with mock.patch.object(imagen_row_form, "_MappedDocument", return_value=doc):
+            return imagen_row_form.pdf_reader_for_source("ucci")(b"")[1]
+
+    def _ucci_header(self):
+        words = []
+        for x0, top, text in (
+            (29, 90, "Coverage Effective"), (29, 104, "02/03/2020 - PRESENT ACTIVE"),
+            (29, 122, "Group / ID"), (29, 136, "SAMPLE COMPANY LONG"), (29, 146, "NAME / 000999"),
+            (376, 86, "Claims Address"), (376, 104, "Dental Claims"),
+            (376, 120, "P.O. Box 1"), (376, 136, "Sampletown, PA 00000"),
+            (494, 40, "Dentist/Practice Name"), (494, 104, "SELECT SOFTWARE"),
+            (32, 172, "Deductibles and Maximums"),
+        ):
+            for word in text.split():
+                words.append({"text": word, "x0": x0, "x1": x0 + 5 * len(word), "top": top, "bottom": top + 8})
+                x0 += 5 * len(word) + 3
+        return words
+
+    def test_ucci_reads_plan_fields(self):
+        found = self._ucci_read()
+        for key, value in {
+            "group_name": "SAMPLE COMPANY LONG NAME", "group_number": "000999",
+            "effective_date_of_plan": "02/03/2020", "provider_network_status": "In-Network",
+            "calendar_or_fiscal_year": "01/01 - 12/31",
+            "annual_max_amount": "$1500.00", "annual_max_remaining": "$1100.00",
+            "individual_deductible": "$50.00", "individual_deductible_met": "$50.00",
+            "family_deductible": "$150.00", "family_deductible_met": "$150.00",
+            "deductible_applies_to": "Basic, Major", "preventative_subject_to_annual_max": "No",
+            "missing_tooth_clause": "No MTC", "waiting_periods": "No",
+            "coordination_of_benefits": "Standard Calculation Method ~ All Claims",
+            "paid_at_prep_or_seat": "Seat Date",
+            "ortho_age_limits": "No Age Limit", "ortho_lifetime_max": "$2000.00",
+            "ortho_ltm_remaining": "$1500.00", "ortho_deductible": "No Ded",
+            "insurance_mailing_address": "P.O. Box 1, Sampletown, PA 00000",
+            "payer_id": "11111, 22222, or XX003",
+            "_override_pms_subscriber_id": "000111222001",
+        }.items():
+            self.assertEqual(found.get(key), value, key)
+
+    def test_ucci_reads_code_rows(self):
+        found = self._ucci_read()
+        for key, value in {
+            "preventative": "D1110-100%, D1120-80%", "basic": "80%", "major": "50%",
+            # The wellness row of the same code is not used.
+            "srp_d4341": "80%", "srp_d4341_limitations": "1 Per 24 Months",
+            "quads_allowed_one_day": "All 4 Quads",
+            "periodic_exams_limitations": "2 Per Calendar Year",
+            "fmx_pano_frequency_limitations": "D0210-No Frequency, D0330-1 Per 5 Years",
+            "fmx_pano_shared_freq": "No",
+            "prophy_limitations": "3 Per Calendar Year",
+            "fluoride_d1206_limitations": "2 Per Calendar Year",
+            "age_limit_fluoride": "No Age Limit",
+            "sealants_limitations": "1 Per Tooth ~ Per 3 Years",
+            "age_limit_sealants": "Under 19 Years Of Age", "perm_molars_only": "Yes",
+            "posterior_composite_d2391_limitations": "1 Per 24 Months",
+            "downgrades_posterior_composites": "No",
+            "crown_d2740_limitations": "1 Per Tooth ~ Per 5 Years", "crowns_downgrade": "Yes",
+            "endo_d3310_limitations": "No Frequency",
+            "perio_maint_limitations": "4 Per Calendar Year", "frequency_d4910_d1110": "Yes",
+            "denture_d5110_limitations": "1 Per 5 Years",
+            "bone_graft_d7953": "Not Covered", "bone_graft_d7953_limitations": "Not Covered",
+        }.items():
+            self.assertEqual(found.get(key), value, key)
+        # A code that is not printed stays empty.
+        self.assertNotIn("implant_d6010", found)
+
+    def test_ucci_waiting_period_and_missing_srp_row(self):
+        crown = ["D2740", "Crown", "Yes", "$1", "50%", "In Network | 12 Months\nWaiting Period | 1 Per 5 Years", "No", "Yes"]
+        found = self._ucci_read(changes={"D2740": crown, "D4341": None})
+        self.assertEqual(found["waiting_periods"], "Yes - Crowns 12 Months Waiting Period")
+        self.assertNotIn("quads_allowed_one_day", found)
+
+    def test_ucci_history_fixes_ocr_codes(self):
+        found = self._ucci_read()
+        self.assertEqual(found["exam"], "DOS D0120 12/01/2026, 06/02/2026, D0140 05/03/2026")
+        self.assertEqual(found["prophy"], "No History")
+        # Without the Service History print, "No History" would be a guess.
+        self.assertNotIn("prophy", self._ucci_read("12/01/2026 12/01/2026 D0120\n"))
+
     def test_denticon_waiting_period_note_wordings(self):
         for line, expected in (
             ("Waiting Period Applies to: N/A", "N/A"),
@@ -4449,7 +4592,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertTrue(imagen_row_form.mapped_source_needs_network("principal"))
         for source in (
             "dd_il", "guardian", "dd_wi", "principal", "ameritas", "reliance_standard",
-            "standard_insurance",
+            "standard_insurance", "ucci",
         ):
             for name, rule in imagen_row_form.CARRIER_MAPPINGS[source]["fields"].items():
                 self.assertIn(imagen_row_form._mapped_field_number(name), imagen_row_form.IMAGEN_F_FIELD_KEYS, name)
