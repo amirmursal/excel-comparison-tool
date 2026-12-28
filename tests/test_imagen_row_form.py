@@ -3806,6 +3806,99 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(self._mapped(pick(rule, ""), ""), "90%")
         self.assertEqual(self._mapped(pick(rule, "out"), ""), "80%")
 
+    def _guardian(self, number, text, pages=None, network="in", values=None):
+        rule = imagen_row_form.CARRIER_MAPPINGS["guardian"]["fields"]["F%d" % number]
+        rule = imagen_row_form._mapped_rule_for_network(rule, network)
+        return self._mapped(rule, text, pages, values)
+
+    def test_guardian_deductibles_stay_in_their_table(self):
+        maximums = "Plan maximums\nDental Out of network $1,000.00 $676.00\nIn network $1,500.00 $1,176.00\n"
+        # Only Out-of-network deductibles listed, family as an amount.
+        text = (
+            "Deductibles\nIndividual Out of\n$50.00 Yes $40.00\nDental network\nOut of\n"
+            "Family Dental $150.00 Yes $140.00\nnetwork\n" + maximums
+        )
+        for number in (8, 9, 10, 11):
+            self.assertEqual(self._guardian(number, text), "No Ded", number)
+            self.assertEqual(self._guardian(number, maximums), "", number)
+        self.assertEqual(self._guardian(12, text), "Basic & Major only")
+        self.assertEqual(self._guardian(8, text, network="out"), "$50.00")
+        self.assertEqual(self._guardian(9, text, network="out"), "$40.00")
+        self.assertEqual(self._guardian(10, text, network="out"), "$150.00")
+        self.assertEqual(self._guardian(11, text, network="out"), "$140.00")
+        self.assertEqual(self._guardian(12, text, network="out"), "Basic & Major only")
+        self.assertEqual(self._guardian(90, text), "Ded does not apply to Ortho")
+        ortho = text.replace("Plan maximums", "Orthodontic In network $100.00 No $100.00\nPlan maximums")
+        self.assertEqual(self._guardian(90, ortho), "")
+        # Both networks listed, family as a member count.
+        text = (
+            "Deductibles\nIndividual Out of\n$75.00 No $75.00\nDental network\n"
+            "In network $50.00 Yes $25.00\nOut of\nFamily Dental 3 per family No 3\nnetwork\n"
+            "In network 3 per family Yes 2\n" + maximums
+        )
+        values = {"individual_deductible": "$50.00", "individual_deductible_met": "$25.00"}
+        self.assertEqual(self._guardian(8, text), "$50.00")
+        self.assertEqual(self._guardian(10, text, values=values), "$150.00")
+        self.assertEqual(self._guardian(11, text, values=values), "$50.00")
+        self.assertEqual(self._guardian(12, text), "Basic & Major only")
+        self.assertEqual(self._guardian(12, text, network="out"), "Preventive, Basic & Major")
+
+    def test_guardian_service_table_wording(self):
+        def page(service, message="", visit=""):
+            rows = [(10, [("Service", 10), ("Network", 100), ("Category", 160), ("Coinsurance", 230),
+                          ("Message**", 300), ("Last", 600), ("Visit*", 630)]),
+                    (30, [(service, 10), ("In-", 100), ("Basic", 160), ("100%", 230),
+                          ("\u2022 " + message, 300), (visit, 600)])]
+            return [{"text": t, "x0": x, "x1": x + 30, "top": y, "bottom": y + 8}
+                    for y, row in rows for t, x in row if t]
+
+        def read(number, *cells):
+            return self._guardian(number, "", [page(*cells)])
+
+        self.assertEqual(
+            read(42, "Sealants", "Sealant (D1351) is covered on unrestored permanent molars."),
+            "unrestored permanent molars",
+        )
+        self.assertEqual(read(42, "Sealants", "Sealant (D1351) is covered up to age 16."), "No")
+        self.assertEqual(
+            read(59, "Periodontics", "Submission must include diagnostic pre- operative x-rays "
+                 "(not panorex) and periodontal charting."),
+            "All 4 Quads - diagnostic preoperative x-rays (not panorex) and periodontal charting",
+        )
+        self.assertEqual(read(59, "Periodontics", "Other note."), "All 4 Quads")
+        for number, service, item in ((65, "Crown/Inlay/Onla", "an inlay, onlay, crown or veneer"),
+                                      (71, "Bridge/Denture", "a denture or bridge")):
+            note = "Replacement of %s is covered when it is at least 10 years old and is no longer useable."
+            self.assertEqual(read(number, service, note % item), "1x10 years")
+            other = "Replacement of %s is not covered." % item
+            self.assertEqual(read(number, service, other), other)
+            self.assertEqual(read(number, service, "Other note."), "No Frequency")
+        for number, service in ((91, "Exams/Oral"), (92, "Cleanings/Prophy"), (94, "Fluoride")):
+            self.assertEqual(read(number, service, "Note.", "01/01/2026"), "Last DOS 01/01/2026")
+            self.assertEqual(read(number, service, "Note.", "Date Not Found"), "No History")
+        shared = ("Periodontal maintenance (D4910) is covered under the Basic service category. \u2022 "
+                  "Prophylaxis (cleaning) (D1110, D1120) or periodontal maintenance (D4910) is covered "
+                  "once in any 6 consecutive month period.")
+        self.assertEqual(read(55, "Periodontal Maintenance", shared), "once in any 6 consecutive month period")
+        self.assertEqual(read(56, "Periodontal Maintenance", shared), "Yes")
+        combined = ("Periodontal maintenance (D4910) is covered once in any 3 consecutive month period. \u2022 "
+                    "In addition a combined maximum is applied to periodontal maintenance and "
+                    "prophylaxis for a total of 4 in 12 months.")
+        self.assertEqual(read(55, "Periodontal Maintenance", combined), "4 in 12 months")
+        self.assertEqual(read(56, "Periodontal Maintenance", combined), "Yes")
+        separate = "Periodontal maintenance (D4910) is covered once in any 3 consecutive month period."
+        self.assertEqual(read(55, "Periodontal Maintenance", separate), "once in any 3 consecutive month period")
+        self.assertEqual(read(56, "Periodontal Maintenance", separate), "No")
+        group = "Group name Group number Orthodontics age limit\n%s 00401674 19\n%s\u2022 The patient's plan is X.\n"
+        self.assertEqual(self._guardian(1, group % ("THERAPY MANAGEMENT", "CORPORATION\n")),
+                         "THERAPY MANAGEMENT CORPORATION")
+        self.assertEqual(self._guardian(1, group % ("TASKRABBIT, INC.", "")), "TASKRABBIT, INC.")
+        xrays = "Bitewings: 12/01/2026; FullMouth/ panoramic: Date Not Found"
+        self.assertEqual(read(93, "X-Rays", "Note.", xrays), "Last DOS 12/01/2026")
+        self.assertEqual(read(95, "X-Rays", "Note.", xrays), "No History")
+        self.assertEqual(self._guardian(20, "Missing tooth exclusion applies: Yes"), "MTC")
+        self.assertEqual(self._guardian(20, "Missing tooth exclusion applies: No"), "No MTC")
+
     def test_guardian_upload_needs_network_status(self):
         import excel_comparison
 

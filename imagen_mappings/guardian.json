@@ -11,7 +11,9 @@
  "fields": {
   "F1": {
    "type": "regex",
-   "pattern": "^Group name[^\\n]*\\n(.+?)\\s+\\d{5,}\\s+\\d+\\s*$"
+   "pattern": "^Group name[^\\n]*\\n(.+?)\\s+\\d{5,}\\s+\\d+[ \\t]*(?:\\n((?:(?!•).+\\n){1,2})(?=•)|$)",
+   "template": "{1} {2}",
+   "one_line": true
   },
   "F2": {
    "type": "regex",
@@ -60,77 +62,236 @@
    }
   },
   "F8": {
-   "type": "table_row",
-   "after": "^Deductibles",
-   "row": "In network",
-   "occurrence": 1,
-   "pick": "money",
-   "index": 0,
-   "money": true,
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "table_row",
+     "after": "^Deductibles",
+     "before": "^Plan maximums",
+     "row": "In network",
+     "occurrence": 1,
+     "pick": "money",
+     "index": 0,
+     "money": true
+    },
+    {
+     "type": "regex",
+     "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bIn[- ]network\\b).*\\n)+Plan maximums",
+     "found": "No Ded"
+    }
+   ],
    "network": {
     "out": {
-     "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b"
+     "rules": [
+      {
+       "type": "table_row",
+       "after": "^Deductibles",
+       "before": "^Plan maximums",
+       "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b",
+       "occurrence": 1,
+       "pick": "money",
+       "index": 0,
+       "money": true
+      }
+     ]
     }
    }
   },
   "F9": {
-   "type": "table_row",
-   "after": "^Deductibles",
-   "row": "In network",
-   "occurrence": 1,
-   "pick": "money",
-   "index": -1,
-   "money": true,
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "table_row",
+     "after": "^Deductibles",
+     "before": "^Plan maximums",
+     "row": "In network",
+     "occurrence": 1,
+     "pick": "money",
+     "index": -1,
+     "money": true
+    },
+    {
+     "type": "regex",
+     "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bIn[- ]network\\b).*\\n)+Plan maximums",
+     "found": "No Ded"
+    }
+   ],
    "network": {
     "out": {
-     "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b"
+     "rules": [
+      {
+       "type": "table_row",
+       "after": "^Deductibles",
+       "before": "^Plan maximums",
+       "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b",
+       "occurrence": 1,
+       "pick": "money",
+       "index": -1,
+       "money": true
+      }
+     ]
     }
    }
   },
   "F10": {
-   "type": "table_row",
-   "after": "^Deductibles",
-   "row": "In network",
-   "occurrence": 2,
-   "pick": "\\b\\d+(?=\\s*per\\s+family)",
-   "index": 0,
-   "times_field": "F8",
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "table_row",
+     "after": "^Deductibles",
+     "before": "^Plan maximums",
+     "row": "In network",
+     "occurrence": 2,
+     "pick": "money",
+     "index": 0,
+     "money": true
+    },
+    {
+     "type": "table_row",
+     "after": "^Deductibles",
+     "before": "^Plan maximums",
+     "row": "In network",
+     "occurrence": 2,
+     "pick": "\\b\\d+(?=\\s*per\\s+family)",
+     "index": 0,
+     "times_field": "F8"
+    },
+    {
+     "type": "regex",
+     "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bIn[- ]network\\b).*\\n)+Plan maximums",
+     "found": "No Ded"
+    }
+   ],
    "network": {
     "out": {
-     "row": "Family",
-     "occurrence": 1
+     "rules": [
+      {
+       "type": "table_row",
+       "after": "^Deductibles",
+       "before": "^Plan maximums",
+       "row": "Family",
+       "occurrence": 1,
+       "pick": "money",
+       "index": 0,
+       "money": true
+      },
+      {
+       "type": "table_row",
+       "after": "^Deductibles",
+       "before": "^Plan maximums",
+       "row": "Family",
+       "occurrence": 1,
+       "pick": "\\b\\d+(?=\\s*per\\s+family)",
+       "index": 0,
+       "times_field": "F8"
+      }
+     ]
     }
    }
   },
   "F11": {
-   "type": "table_row",
-   "after": "^Deductibles",
-   "row": "In network",
-   "occurrence": 2,
-   "pick": "\\b\\d+\\b",
-   "index": -1,
-   "times_field": "F9",
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "table_row",
+     "after": "^Deductibles",
+     "before": "^Plan maximums",
+     "row": "In network",
+     "occurrence": 2,
+     "pick": "money",
+     "index": -1,
+     "money": true
+    },
+    {
+     "type": "table_row",
+     "after": "^Deductibles",
+     "before": "^Plan maximums",
+     "row": "In network",
+     "occurrence": 2,
+     "pick": "\\b\\d+\\b",
+     "index": -1,
+     "times_field": "F9"
+    },
+    {
+     "type": "regex",
+     "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bIn[- ]network\\b).*\\n)+Plan maximums",
+     "found": "No Ded"
+    }
+   ],
    "network": {
     "out": {
-     "row": "Family",
-     "occurrence": 1
+     "rules": [
+      {
+       "type": "table_row",
+       "after": "^Deductibles",
+       "before": "^Plan maximums",
+       "row": "Family",
+       "occurrence": 1,
+       "pick": "money",
+       "index": -1,
+       "money": true
+      },
+      {
+       "type": "table_row",
+       "after": "^Deductibles",
+       "before": "^Plan maximums",
+       "row": "Family",
+       "occurrence": 1,
+       "pick": "\\b\\d+\\b",
+       "index": -1,
+       "times_field": "F9"
+      }
+     ]
     }
    }
   },
   "F12": {
-   "type": "table_row",
-   "after": "^Deductibles",
-   "row": "In network",
-   "occurrence": 1,
-   "pick": "yes_no",
-   "index": 0,
-   "map": {
-    "Yes": "Basic & Major only",
-    "No": "Preventive, Basic & Major"
-   },
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "table_row",
+     "after": "^Deductibles",
+     "before": "^Plan maximums",
+     "row": "In network",
+     "occurrence": 1,
+     "pick": "yes_no",
+     "index": 0,
+     "map": {
+      "Yes": "Basic & Major only",
+      "No": "Preventive, Basic & Major"
+     }
+    },
+    {
+     "type": "table_row",
+     "after": "^Deductibles",
+     "before": "^Plan maximums",
+     "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b",
+     "occurrence": 1,
+     "pick": "yes_no",
+     "index": 0,
+     "map": {
+      "Yes": "Basic & Major only",
+      "No": "Preventive, Basic & Major"
+     }
+    }
+   ],
    "network": {
     "out": {
-     "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b"
+     "rules": [
+      {
+       "type": "table_row",
+       "after": "^Deductibles",
+       "before": "^Plan maximums",
+       "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b",
+       "occurrence": 1,
+       "pick": "yes_no",
+       "index": 0,
+       "map": {
+        "Yes": "Basic & Major only",
+        "No": "Preventive, Basic & Major"
+       }
+      }
+     ]
     }
    }
   },
@@ -663,7 +824,7 @@
    "row": "Sealants",
    "column": "Message**",
    "bullet": "permanent molars",
-   "found": "Yes",
+   "extract": "((?:unrestored\\s+)?permanent molars)",
    "missing": "No"
   },
   "F43": {
@@ -879,21 +1040,43 @@
    }
   },
   "F55": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Periodontal Maintenance",
+     "column": "Message**",
+     "bullet": "combined maximum",
+     "extract": "total of (\\d+ in \\d+ months)"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Periodontal Maintenance",
+     "column": "Message**",
+     "bullet": "\\(D4910\\) is covered (?:once|twice|\\w+ times|\\d)",
+     "frequency": true
+    }
    ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "Periodontal Maintenance",
-   "column": "Message**",
-   "bullet": "combined maximum",
-   "extract": "total of (\\d+ in \\d+ months)",
    "default": "No Frequency"
   },
   "F56": {
@@ -910,7 +1093,7 @@
    "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
    "row": "Periodontal Maintenance",
    "column": "Message**",
-   "bullet": "combined maximum.*prophylaxis",
+   "bullet": "combined maximum.*prophylaxis|D1110.*\\bor periodontal maintenance \\(D4910\\)",
    "found": "Yes",
    "missing": "No"
   },
@@ -954,8 +1137,23 @@
    "default": "No Frequency"
   },
   "F59": {
-   "type": "fixed",
-   "value": "All 4 allowed"
+   "type": "column",
+   "columns": [
+    "Service",
+    "Network",
+    "Category",
+    "Coinsurance",
+    "Message**",
+    "Last Visit*"
+   ],
+   "align": "left",
+   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "row": "Periodontics",
+   "column": "Message**",
+   "bullet": "Submission must include",
+   "extract": "diagnostic pre-?\\s*operative x-?\\s*rays?\\s*\\(not panorex\\)\\s+and periodontal charting",
+   "found": "All 4 Quads - diagnostic preoperative x-rays (not panorex) and periodontal charting",
+   "missing": "All 4 Quads"
   },
   "F60": {
    "type": "regex",
@@ -1027,20 +1225,43 @@
    }
   },
   "F65": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Crown",
+     "column": "Message**",
+     "bullet": "Replacement of an inlay",
+     "extract": "at least (\\d+) years? old and is no longer use?able",
+     "extract_template": "1x{1} years"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Crown",
+     "column": "Message**",
+     "bullet": "Replacement of an inlay"
+    }
    ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "Crown",
-   "column": "Message**",
-   "bullet": "Replacement of an inlay",
    "default": "No Frequency"
   },
   "F66": {
@@ -1125,20 +1346,43 @@
    }
   },
   "F71": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Bridge",
+     "column": "Message**",
+     "bullet": "Replacement of a denture",
+     "extract": "at least (\\d+) years? old and is no longer use?able",
+     "extract_template": "1x{1} years"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Bridge",
+     "column": "Message**",
+     "bullet": "Replacement of a denture"
+    }
    ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "Bridge",
-   "column": "Message**",
-   "bullet": "Replacement of a denture",
    "default": "No Frequency"
   },
   "F72": {
@@ -1471,97 +1715,212 @@
     }
    }
   },
+  "F90": {
+   "type": "regex",
+   "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bOrtho).*\\n)+Plan maximums",
+   "found": "Ded does not apply to Ortho"
+  },
   "F91": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
-   ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "Exams",
-   "column": "Last Visit*",
-   "contains_map": {
-    "Date Not Found": "No History"
-   }
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Exams",
+     "column": "Last Visit*",
+     "extract": "(\\d{1,2}/\\d{1,2}/\\d{2,4})",
+     "extract_template": "Last DOS {1}"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Exams",
+     "column": "Last Visit*",
+     "contains_map": {
+      "Date Not Found": "No History"
+     }
+    }
+   ]
   },
   "F92": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
-   ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "Cleanings",
-   "column": "Last Visit*",
-   "contains_map": {
-    "Date Not Found": "No History"
-   }
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Cleanings",
+     "column": "Last Visit*",
+     "extract": "(\\d{1,2}/\\d{1,2}/\\d{2,4})",
+     "extract_template": "Last DOS {1}"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Cleanings",
+     "column": "Last Visit*",
+     "contains_map": {
+      "Date Not Found": "No History"
+     }
+    }
+   ]
   },
   "F93": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
-   ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "X-Rays",
-   "column": "Last Visit*",
-   "contains_map": {
-    "Date Not Found": "No History"
-   },
-   "extract": "Bitewings:\\s*([^;]+)"
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "X-Rays",
+     "column": "Last Visit*",
+     "extract": "Bitewings:\\s*(\\d{1,2}/\\d{1,2}/\\d{2,4})",
+     "extract_template": "Last DOS {1}"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "X-Rays",
+     "column": "Last Visit*",
+     "contains_map": {
+      "Date Not Found": "No History"
+     },
+     "extract": "Bitewings:\\s*([^;]+)"
+    }
+   ]
   },
   "F94": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
-   ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "Fluoride",
-   "column": "Last Visit*",
-   "contains_map": {
-    "Date Not Found": "No History"
-   }
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Fluoride",
+     "column": "Last Visit*",
+     "extract": "(\\d{1,2}/\\d{1,2}/\\d{2,4})",
+     "extract_template": "Last DOS {1}"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Fluoride",
+     "column": "Last Visit*",
+     "contains_map": {
+      "Date Not Found": "No History"
+     }
+    }
+   ]
   },
   "F95": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
-   ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "X-Rays",
-   "column": "Last Visit*",
-   "contains_map": {
-    "Date Not Found": "No History"
-   },
-   "extract": "panoramic:\\s*(.+)"
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "X-Rays",
+     "column": "Last Visit*",
+     "extract": "panoramic:\\s*(\\d{1,2}/\\d{1,2}/\\d{2,4})",
+     "extract_template": "Last DOS {1}"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "X-Rays",
+     "column": "Last Visit*",
+     "contains_map": {
+      "Date Not Found": "No History"
+     },
+     "extract": "panoramic:\\s*(.+)"
+    }
+   ]
   },
   "F96": {
    "type": "regex",

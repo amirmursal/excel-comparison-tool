@@ -30,7 +30,7 @@ patient in the file name picks the member), `network_from_status` (Provider Netw
 |---|---|
 | `label` | `"Label: value"` line; `label`, optional `occurrence`, `after` |
 | `regex` | `pattern` over the text; `group` or `template` (`"{1}, {2}"`) |
-| `table_row` | row starting with `row` (regex); token of kind `pick` (`percent`, `money`, `yes_no`, `date`, `na` or a regex) at `index`; `occurrence`, `after` |
+| `table_row` | row starting with `row` (regex); token of kind `pick` (`percent`, `money`, `yes_no`, `date`, `na` or a regex) at `index`; `occurrence`, `after`, `before` (stop at this line) |
 | `table_rows_where` | (`name` regex reads the name, `with_value` adds the token) names of rows whose `pick` token at `index` equals `equals` (or differs from `not_equals`), between `after` and `before`; `none` when no row qualifies, `prefix` before the names |
 | `column` | header table: `columns` (header names left→right), `row` (regex on the first column), `column` (a list joins several cells with `join`, default `"; "`) ; `align: "left"` for left-aligned (web) tables; `starts` = regex on a row's cells joined by tabs that begins a record (e.g. `[^\t]+\tIn-`) |
 | `code_percent` | `code` / `codes`; `strategy` `class_header` (percent on the class row above the code list) or `same_line`; `not_found` |

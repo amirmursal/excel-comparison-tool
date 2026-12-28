@@ -8680,10 +8680,16 @@ def _mapped_rule_table_row(doc, rule, values):
     """Token on a text row: the row starts with "row" (regex), tokens of
     type "pick" (percent / money / yes_no / date / na / a regex) are
     counted left to right, "index" picks one (negative counts from the
-    end). "occurrence" picks the Nth matching row after "after".
+    end). "occurrence" picks the Nth matching row after "after", and above the
+    line matching "before" if given.
     """
     row_re = re.compile(rf"^(?:{rule['row']})", re.IGNORECASE)
-    rows = [line for line in doc.lines_after(rule.get("after")) if row_re.match(line)]
+    rows = []
+    for line in doc.lines_after(rule.get("after")):
+        if rule.get("before") and re.search(rule["before"], line, re.IGNORECASE):
+            break
+        if row_re.match(line):
+            rows.append(line)
     occurrence = int(rule.get("occurrence", 1)) - 1
     if not 0 <= occurrence < len(rows):
         return ""
