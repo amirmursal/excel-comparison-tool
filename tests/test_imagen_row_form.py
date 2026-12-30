@@ -4000,6 +4000,75 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(robin["fluoride"], "No History")
         self.assertEqual(robin["pano_fmx"], "No History")
 
+    def test_dd_wi_max_applies_to_preventative(self):
+        def read(text):
+            with mock.patch.object(type(self), "DD_WI_TEXT", text):
+                return self._dd_wi_read("Pat Sample").get(
+                    "preventative_subject_to_annual_max", ""
+                )
+
+        text = self.DD_WI_TEXT
+        sentence = "sealants are not applied to the individual annual maximum.\n"
+        self.assertEqual(read(text), "Yes")
+        self.assertEqual(read(text.replace("Waiting Listed", sentence + "Waiting Listed")), "No")
+        # Sentence misread, no maximum, or part of the summary missing: empty.
+        misread = sentence.replace("individual", "indivdual")
+        self.assertEqual(read(text.replace("Waiting Listed", misread + "Waiting Listed")), "")
+        self.assertEqual(read(text.replace("Annual Maximums $1,500.00", "Annual Maximums None")), "")
+        self.assertEqual(read(text.split("Preventive History")[0]), "")
+        self.assertEqual(read(text.replace("Frequency, Age", "x")), "")
+
+    def test_dd_wi_ocr_dash_below_the_heading_top(self):
+        # OCR boxes a dash by its ink, lower than the words on its line.
+        def row(top, *cells):
+            return [
+                {"text": text, "x0": x, "x1": x + 20, "top": top + down, "bottom": top + 7}
+                for x, text, down in cells
+            ]
+
+        def block(top, code, comment):
+            words = row(top, (28, code, 0), (56, "-", 3.7), (62, "Exam", 0))
+            words += row(top + 20, (30, "Procedure", 0), (87, "Type", 0), (322, "Comments", 0))
+            words += row(
+                top + 40, (30, code, 0), (76, "Non-Ortho", 0), (120, "100%", 0),
+                (174, "90%", 0), (227, "80%", 0), (293, comment, 0),
+            )
+            return words
+
+        page = block(100, "00120", "2 in a benefit year.") + block(170, "00140", "Applies.")
+        found = self._dd_wi_read("Pat Sample", pages=[page])
+        self.assertEqual(found["periodic_exams"], "100%")
+        self.assertEqual(found["periodic_exams_limitations"], "2 in a benefit year")
+        self.assertEqual(found["limited_exams"], "100%")
+        self.assertEqual(found["limited_exams_limitations"], "No Frequency")
+
+    def test_dd_wi_pdf_without_text_is_ocrd_on_every_page(self):
+        from PIL import Image
+
+        pdf = io.BytesIO()
+        pages = [Image.new("RGB", (100, 100), "white") for _ in range(25)]
+        pages[0].save(pdf, "PDF", save_all=True, append_images=pages[1:])
+        mapping = imagen_row_form.CARRIER_MAPPINGS["dd_wi"]
+        words = [{"text": "x", "x0": 0, "x1": 1, "top": 0, "bottom": 1}]
+        with mock.patch.object(
+            imagen_row_form, "_ocr_image_only_pages_words", return_value=("hello", {24: words})
+        ) as ocr, mock.patch.object(imagen_row_form, "_read_pdf_text_and_words") as slow_read:
+            doc = imagen_row_form._MappedDocument(
+                pdf.getvalue(), ocr=mapping["ocr"], ocr_max_pages=mapping["ocr_max_pages"]
+            )
+        slow_read.assert_not_called()
+        self.assertEqual(ocr.call_args[0][1], [[]] * 25)
+        self.assertGreaterEqual(ocr.call_args[0][2], 132)
+        self.assertEqual(doc.pages[24], words)
+        self.assertEqual(doc.lines[0], "hello")
+
+    def test_map_in_batches_keeps_order(self):
+        for workers in (1, 3):
+            self.assertEqual(
+                list(imagen_row_form._map_in_batches(lambda n: n * 2, iter(range(8)), workers)),
+                [n * 2 for n in range(8)],
+            )
+
     def test_dd_wi_unknown_patient_is_left_empty(self):
         for name, dob in (("Alex Sample", "09/09/1999"), ("Robin Other", "05/06/2012"),
                           ("", "")):

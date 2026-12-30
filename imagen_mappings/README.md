@@ -21,7 +21,7 @@ F-number → form field table is `IMAGEN_F_FIELD_KEYS` in `imagen_row_form.py`.
 
 `source` (dropdown value), `label` (dropdown text), `payer` ((PMS) Payer),
 `extends` (start from another source's keys and fields, for carriers with the same PDF layout; `fields` here override it), `ev_skip` (EV fields not required, e.g. `["plan_id"]`), `ocr` (OCR
-image-only pages), `family_pdf` (`after` / `before` of the per-member table; the PDF lists the whole family: the
+image-only pages and pages whose text is drawn as outlines), `ocr_max_pages` (most pages OCR'd per PDF, 20 by default), `family_pdf` (`after` / `before` of the per-member table; the PDF lists the whole family: the
 patient in the file name picks the member), `network_from_status` (Provider Network Status must say In or Out before the upload; each rule's `network.out` override is used for Out), `output_note` (optional line under the output PDF table).
 
 ## Rule types

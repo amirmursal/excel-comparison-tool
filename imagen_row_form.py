@@ -1,11 +1,13 @@
 """Imagen allocation row form: URL params, PDF fill-in, and output PDF."""
 
 import io
+import itertools
 import logging
 import os
 import re
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -2365,6 +2367,21 @@ def _ocr_without_table_lines(image, min_length=60):
     return Image.fromarray(gray)
 
 
+def _map_in_batches(function, items, workers):
+    """function(item) for each item, in order, "workers" at a time. Items are
+    taken one batch at a time, so only a few page images are in memory."""
+    if workers <= 1:
+        yield from map(function, items)
+        return
+    items = iter(items)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while True:
+            batch = list(itertools.islice(items, workers))
+            if not batch:
+                return
+            yield from pool.map(function, batch)
+
+
 def _ocr_image_only_pages_words(
     pdf_bytes,
     page_word_lists,
@@ -2374,13 +2391,16 @@ def _ocr_image_only_pages_words(
     resolution=None,
     only_pages=None,
     preprocess=None,
+    workers=1,
+    check_content=True,
 ):
     """OCR of the first image-only pages as (text, {page_index: words}).
 
     Words use the pdfplumber shape (text, x0, x1, top, bottom) in PDF
     points, so layout readers work on screenshots too. The text is rebuilt
     from Tesseract's lines. Returns ("", {}) when Tesseract is missing or
-    OCR fails.
+    OCR fails. "workers" pages are read at the same time. check_content=False
+    skips the (slow) check that a page has an image or curves.
     """
     # max_text_words lets a screenshot page with a few text-layer words (a
     # logo, a stamp, table-border dashes) still count as image-only. Words
@@ -2419,17 +2439,24 @@ def _ocr_image_only_pages_words(
                 for i in candidates
                 if i < len(pdf.pages)
                 and (
-                    pdf.pages[i].images
+                    not check_content
+                    or pdf.pages[i].images
                     or (max_text_words and pdf.pages[i].curves)
                 )
             ][:max_pages]
-            for page_index in chosen:
-                image = pdf.pages[page_index].to_image(resolution=resolution).original
-                if preprocess:
-                    image = preprocess(image)
-                data = pytesseract.image_to_data(
+
+            def page_images():
+                for page_index in chosen:
+                    image = pdf.pages[page_index].to_image(resolution=resolution).original
+                    yield page_index, preprocess(image) if preprocess else image
+
+            def read_page(item):
+                page_index, image = item
+                return page_index, pytesseract.image_to_data(
                     image, config=config, output_type=pytesseract.Output.DICT
                 )
+
+            for page_index, data in _map_in_batches(read_page, page_images(), workers):
                 words = []
                 lines = {}
                 for n, raw in enumerate(data.get("text") or []):
@@ -8557,6 +8584,28 @@ def load_carrier_mappings(directory=None):
     return mappings
 
 
+def _pdf_pages_without_any_text(pdf_bytes):
+    """Number of pages when no page has a text layer, else 0. Quick, unlike
+    pdfplumber on pages whose letters are drawn as thousands of curves."""
+    try:
+        import pypdfium2
+
+        pdf = pypdfium2.PdfDocument(pdf_bytes)
+        try:
+            for index in range(len(pdf)):
+                if pdf[index].get_textpage().count_chars():
+                    return 0
+            return len(pdf)
+        finally:
+            pdf.close()
+    except Exception:
+        return 0
+
+
+# Pages of one upload read by Tesseract at the same time.
+_MAPPED_OCR_WORKERS = min(4, os.cpu_count() or 1)
+
+
 class _MappedDocument:
     """Text, per-page words and lines of one uploaded PDF, for mapping rules."""
 
@@ -8590,15 +8639,21 @@ class _MappedDocument:
         )
         return dob_differs
 
-    def __init__(self, pdf_bytes, ocr=True):
+    def __init__(self, pdf_bytes, ocr=True, ocr_max_pages=None):
         self.pdf_bytes = pdf_bytes
-        text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
+        textless_pages = _pdf_pages_without_any_text(pdf_bytes) if ocr else 0
+        if textless_pages:
+            text, page_word_lists = "", [[] for _ in range(textless_pages)]
+        else:
+            text, _words, page_word_lists = _read_pdf_text_and_words(pdf_bytes)
         self.pages = list(page_word_lists)
         if ocr:
             ocr_text, ocr_pages = _ocr_image_only_pages_words(
-                pdf_bytes, page_word_lists, _DD_TOOLKIT_OCR_MAX_PAGES,
+                pdf_bytes, page_word_lists, ocr_max_pages or _DD_TOOLKIT_OCR_MAX_PAGES,
                 config="--psm 6", max_text_words=5,
                 preprocess=_ocr_without_table_lines,
+                workers=_MAPPED_OCR_WORKERS,
+                check_content=not textless_pages,
             )
             self.pages = [ocr_pages.get(i, words) for i, words in enumerate(page_word_lists)]
             if ocr_text:
@@ -9128,6 +9183,21 @@ def _mapped_rule_remaining(doc, rule, values):
     return "$%.2f" % max(left, Decimal(0))
 
 
+def _with_dashes_on_their_line(words):
+    """The words, with each lone "-" given the top of the word before it.
+    OCR boxes a dash by its ink, halfway down the line, so "00140 - Limit
+    Eval" would be split into two rows. Text-layer dashes do not change.
+    """
+    result = []
+    for word in words or []:
+        if result and str(word.get("text", "")).strip() in ("-", "\u2013", "\u2014"):
+            before = result[-1]
+            if float(before["top"]) < float(word["top"]) < float(before["bottom"]):
+                word = {**word, "top": before["top"]}
+        result.append(word)
+    return result
+
+
 def _mapped_procedure_blocks(doc):
     """{code: [{"type", "percents", "comment", "covered"}]} from "Procedure
     Code Search" pages: a "00120 - Name" heading, column headings, then a
@@ -9160,7 +9230,7 @@ def _mapped_procedure_blocks(doc):
 
     for words in doc.pages:
         rows, code_row, reading = [], None, False
-        for row in _cluster_word_rows(words):
+        for row in _cluster_word_rows(_with_dashes_on_their_line(words)):
             row = sorted(row, key=lambda w: float(w["x0"]))
             texts = [str(w["text"]) for w in row]
             line = " ".join(texts)
@@ -9911,7 +9981,9 @@ def extract_mapped_fields_from_pdf_bytes(
     "patient" ({"name", "dob"}) picks the member of a "family_pdf" source.
     "found" holds values already read by a Python reader, if any.
     """
-    doc = _MappedDocument(pdf_bytes, ocr=mapping.get("ocr", True))
+    doc = _MappedDocument(
+        pdf_bytes, ocr=mapping.get("ocr", True), ocr_max_pages=mapping.get("ocr_max_pages")
+    )
     found = {"_plan_notes": [], **(found or {})}
     if mapping.get("family_pdf"):
         dob_differs = doc.find_member(patient, mapping["family_pdf"])

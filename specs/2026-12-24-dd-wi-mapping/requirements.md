@@ -101,7 +101,7 @@ Three outputs are **my choice**, because the PDF does not say what to print:
 | F10 | Family Deductible | `Annual Family Deductibles` | Money or `None` |
 | F11 | Family Deductible Remaining | F10 minus the `FAMILY` row's Deductible Satisfied | Money |
 | F12 | Deductible Applies to | Benefit Levels, `Deductible Applies` = Yes | Category names |
-| F13 | Does Max Apply to Preventative | CheckUp Plus sentence | `No` if it says preventive is "not applied to the individual annual maximum" |
+| F13 | Does Max Apply to Preventative | CheckUp Plus sentence | `No` if it says preventive is "not applied to the individual annual maximum"; `Yes` if that sentence is missing, the whole summary was read and the annual maximum is an amount; otherwise empty |
 
 ### Coverage and clauses
 
