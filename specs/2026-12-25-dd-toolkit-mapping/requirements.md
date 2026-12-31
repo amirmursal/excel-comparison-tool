@@ -33,20 +33,25 @@ gets filled BV and EV output PDFs. The insurance name on the output file is
 
 | F | Output |
 |---|---|
-| F12 / F13 | The "applies to" text as printed |
+| F8 - F12 | `No Ded` when the PDF says there is no deductible |
+| F12 / F13 | The "applies to" text of the General category as printed |
 | F14-F19 | Percent of D1110, D2140, D5110, D3310, D4341, D7210 |
 | F20 | `No MTC` when teeth missing before coverage are paid, else `MTC` |
-| F21 | Waiting Period Met Date of the Diagnostic table |
+| F21 | Waiting Period Met Date of the Diagnostic table; `No` for N/A |
 | F37 | Fluoride frequency without the age; the age goes in F38 |
 | F41 | Every sealant age, for example `8 / 13` |
 | F42 | Full permanent molars text with its ages |
+| F44 | Frequency of the filling notes only, not the veneer note |
+| F45 | All Minor Restorative notes as printed, the veneer note included |
 | F53 | Empty: the carrier gives no D7953 frequency |
 | F61 | `No info on web` when D4381 is covered without a note; empty when not covered |
 | F63 | `No info on web` |
+| F65 / F68 | The note with the crown frequency, wherever it prints |
 | F66 | `Yes` only when D2740 is Optional or a crown note mentions a downgrade |
 | F74 / F76 | From the Coverages search, not Benefit Breakdown |
-| F90 | `No Ded` when the deductible text names ortho, else `No Info` |
-| F91-F95 | Service dates only |
+| F83 | `Not Covered` when D9230 is not covered |
+| F90 | `No Ded` when the plan has no deductible or the text does not mention ortho; `Ded Apply to Ortho` when it says so |
+| F91-F95 | Service dates, from Office Visit or else Routine Procedures; `No History` when neither has one |
 | F98 | Member Alternate ID; replaces the link's Subscriber ID |
 
 Every other field is listed in `imagen_mappings/dd_toolkit.json`.

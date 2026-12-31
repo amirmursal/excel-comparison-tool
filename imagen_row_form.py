@@ -6751,7 +6751,9 @@ def _dd_toolkit_deductible_applies_to(page_word_lists, table="deductible"):
     sealants, and orthodontic services." Words between the text column's
     left edge (just left of the "Individual" header) and the Benefit Periods
     column are read; network names, the "General" category and the period
-    dates sit outside that band. Reading stops at the first sentence end.
+    dates sit outside that band. Each sentence is one category's text; the
+    one whose rows name "General" is returned (an "Orthodontic" text can
+    print first), else the first.
     """
     for words in page_word_lists or []:
         rows = [
@@ -6780,7 +6782,14 @@ def _dd_toolkit_deductible_applies_to(page_word_lists, table="deductible"):
             # network names and the "General" category print further left.
             left = individual_left - 60
             parts = []
-            for below in rows[index + 1:index + 10]:
+            general = False
+            first = ""
+            for below in rows[index + 1:index + 20]:
+                below_tokens = [_word_token(word) for word in below]
+                if below_tokens[:2] in (
+                    ["maximum", "individual"], ["deductible", "individual"]
+                ):
+                    break
                 kept = [
                     str(word.get("text") or "")
                     for word in below
@@ -6792,12 +6801,20 @@ def _dd_toolkit_deductible_applies_to(page_word_lists, table="deductible"):
                         break
                     continue
                 parts.extend(kept)
+                general = general or any(
+                    _word_token(word) == "general" and float(word.get("x0", 0)) < left
+                    for word in below
+                )
                 if any(value.endswith(".") for value in kept):
                     # Drop anything after the sentence end on this row.
                     while parts and not parts[-1].endswith("."):
                         parts.pop()
-                    break
-            return re.sub(r"\s+", " ", " ".join(parts)).strip()
+                    sentence = re.sub(r"\s+", " ", " ".join(parts)).strip()
+                    if general:
+                        return sentence
+                    first = first or sentence
+                    parts = []
+            return first or re.sub(r"\s+", " ", " ".join(parts)).strip()
     return ""
 
 
@@ -7102,6 +7119,103 @@ def _dd_toolkit_history_value(value):
     """Office Visit answer without its leading "No": "No Payment was issued
     on service date of 06/13/2026" gives "Payment was issued on ..."."""
     return re.sub(r"^No\b[\s,.:-]*", "", str(value or "").strip(), flags=re.IGNORECASE)
+
+
+def _dd_toolkit_routine_dates(page_word_lists, text):
+    """Label -> service dates from the Routine Procedures tables:
+
+        Procedures        Eligible   Service Dates
+        Full Mouth X-rays Yes        05/18/2026
+
+    gives {"full mouth x-rays": ["05/18/2026"]}. A page that names another
+    patient (a family member's screenshot in the same PDF) is skipped.
+    """
+    def name_tokens(value):
+        return re.findall(r"[a-z]+", value.lower())
+
+    patient = re.search(r"Patient Name:\s*(.+?)\s+Client/Sub", text, re.IGNORECASE)
+    patient = name_tokens(patient.group(1)) if patient else []
+    dates = {}
+    for words in page_word_lists or []:
+        lines = [
+            " ".join(str(w["text"]) for w in sorted(row, key=lambda w: float(w["x0"])))
+            for row in _cluster_word_rows(words)
+        ]
+        named = next(
+            (m.group(1) for m in (re.search(r"Patient Name:\s*(.+)", line, re.IGNORECASE)
+                                  for line in lines) if m),
+            "",
+        )
+        if patient and named and not {patient[0], patient[-1]} <= set(name_tokens(named)):
+            continue
+        in_table = False
+        for line in lines:
+            if re.match(r"Procedures\s+Eligible\b", line, re.IGNORECASE):
+                in_table = True
+            elif re.match(r"Coverages\b", line, re.IGNORECASE):
+                in_table = False
+            row = re.match(r"(.+?)\s+(?:Yes|No)\b(.*)$", line, re.IGNORECASE)
+            if in_table and row:
+                found = re.findall(r"\d{1,2}/\d{1,2}/\d{4}", row.group(2))
+                if found:
+                    dates.setdefault(row.group(1).strip().lower(), found)
+    return dates
+
+
+def _dd_toolkit_history(answer, routine_dates):
+    """History of a service: the Office Visit answer when it has a service
+    date, else the Routine Procedures dates, else "No History". "" when the
+    PDF does not list the service at all."""
+    value = _dd_toolkit_history_value(answer)
+    if re.search(r"\d{1,2}/\d{1,2}/\d{2,4}", value):
+        return value
+    if routine_dates:
+        return "Service date%s of %s" % (
+            "s" if len(routine_dates) > 1 else "", ", ".join(routine_dates)
+        )
+    return "No History" if value or answer else ""
+
+
+def _dd_toolkit_no_deductible(text):
+    """Whether the plan prints "There is no deductible for this contract"."""
+    return bool(re.search(r"\bthere\s+is\s+no\s+deductible\b", text or "", re.IGNORECASE))
+
+
+def _dd_toolkit_ortho_deductible(text, applies_to):
+    """"No Ded" when the plan has no deductible, or its Deductible "applies
+    to" text does not name ortho or says it does not apply to it. "Ded Apply
+    to Ortho" when the text says it does; "No Info" when a text was not found.
+    """
+    if _dd_toolkit_no_deductible(text):
+        return "No Ded"
+    if not applies_to:
+        return "No Info"
+    if re.search(r"\bortho", applies_to, re.IGNORECASE) and not re.search(
+        r"\bnot\s+apply\b|\bexcept\b|\bexcluding\b", applies_to, re.IGNORECASE
+    ):
+        return "Ded Apply to Ortho"
+    return "No Ded"
+
+
+def _dd_toolkit_filling_notes(notes):
+    """Minor Restorative notes about fillings: not the ones about veneers or
+    inlays, which print in the same table."""
+    return [
+        note for note in notes or []
+        if not re.search(r"\b(?:veneers?|laminate|inlays?)\b", note, re.IGNORECASE)
+    ]
+
+
+def _dd_toolkit_crown_limitation(notes):
+    """The Major Restorative note that gives the crown frequency ("Cast
+    restorations (including crowns and onlays) ... once in any seven-year
+    period"), wherever it prints in the list; else "No Frequency"."""
+    return next(
+        (note for note in notes or []
+         if re.search(r"\bcrowns?\b|\bcast\s+restorations?\b", note, re.IGNORECASE)
+         and _dd_toolkit_notes_frequency([note]) != "No Frequency"),
+        "No Frequency",
+    )
 
 
 def _dd_toolkit_frequency_clause(note):
@@ -7644,14 +7758,13 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     deductible_applies = _dd_toolkit_deductible_applies_to(layout_pages)
     if deductible_applies:
         found["deductible_applies_to"] = deductible_applies
-    # Ortho Deductible: "No Ded" when the Deductible "applies to" text names
-    # orthodontic services (it lists what the deductible does not apply to),
-    # else "No Info".
-    found["ortho_deductible"] = (
-        "No Ded"
-        if re.search(r"\bortho", deductible_applies or "", re.IGNORECASE)
-        else "No Info"
-    )
+    if _dd_toolkit_no_deductible(text) and not deductible:
+        for key in (
+            "individual_deductible", "individual_deductible_met",
+            "family_deductible", "family_deductible_met", "deductible_applies_to",
+        ):
+            found[key] = "No Ded"
+    found["ortho_deductible"] = _dd_toolkit_ortho_deductible(text, deductible_applies)
     # Maximum table's "applies to" text, kept as printed.
     max_applies = _dd_toolkit_deductible_applies_to(layout_pages, "maximum")
     if max_applies:
@@ -7681,7 +7794,7 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     # Benefit Breakdown Diagnostic table, Waiting Period Met Date column.
     waiting = _dd_toolkit_table_met_date(text, "Diagnostic")
     if waiting:
-        found["waiting_periods"] = waiting
+        found["waiting_periods"] = "No" if waiting == "N/A" else waiting
     cob = _dd_toolkit_cob_payment_option(text)
     if cob:
         found["coordination_of_benefits"] = cob
@@ -7738,13 +7851,17 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     if preventive_notes:
         found["prophy_limitations"] = preventive_notes[0]
     # Fluoride: D1206 in the Preventive table; Limitations is the table's
-    # third note (the fluoride one).
+    # fluoride note. Its place in the list differs per plan.
     fluoride = _dd_toolkit_code_percent(text, "D1206")
     if fluoride:
         found["fluoride_d1206"] = fluoride
-    if len(preventive_notes) >= 3:
-        found["fluoride_d1206_limitations"] = _dd_toolkit_without_age(preventive_notes[2])
-        fluoride_age = _dd_toolkit_note_age_limit(preventive_notes[2])
+    fluoride_note = next(
+        (note for note in preventive_notes if re.search(r"\bfluoride\b", note, re.IGNORECASE)),
+        "",
+    )
+    if fluoride_note:
+        found["fluoride_d1206_limitations"] = _dd_toolkit_without_age(fluoride_note)
+        fluoride_age = _dd_toolkit_note_age_limit(fluoride_note)
         if fluoride_age:
             found["age_limit_fluoride"] = fluoride_age
     sealants = _dd_toolkit_code_percent(text, "D1351")
@@ -7768,7 +7885,7 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     minor_notes = _dd_toolkit_section_notes(text, "Minor Restorative")
     if composite or minor_notes:
         found["posterior_composite_d2391_limitations"] = (
-            _dd_toolkit_notes_frequency(minor_notes)
+            _dd_toolkit_notes_frequency(_dd_toolkit_filling_notes(minor_notes))
         )
     # Endo D3310: "%" from the Endodontics table; Limitations is the
     # frequency from the table's notes, or "No Frequency".
@@ -7816,7 +7933,7 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     if fmd:
         found["fmd_d4355_limitations"] = "No info on web"
     # D2740: "%" from the Major Restorative table; Limitations is the
-    # table's last note.
+    # table's note with the crown frequency.
     crown = _dd_toolkit_code_percent(text, "D2740")
     if crown:
         found["crown_d2740"] = crown
@@ -7825,13 +7942,13 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     if crowns_downgrade:
         found["crowns_downgrade"] = crowns_downgrade
     if crown and major_notes:
-        found["crown_d2740_limitations"] = major_notes[-1]
+        found["crown_d2740_limitations"] = _dd_toolkit_crown_limitation(major_notes)
     # D2950: same table and rule as D2740.
     buildup = _dd_toolkit_code_percent(text, "D2950")
     if buildup:
         found["buildup_d2950"] = buildup
     if buildup and major_notes:
-        found["buildup_d2950_limitations"] = major_notes[-1]
+        found["buildup_d2950_limitations"] = _dd_toolkit_crown_limitation(major_notes)
     prep_or_seat = _dd_toolkit_paid_at_prep_or_seat(text)
     if prep_or_seat:
         found["paid_at_prep_or_seat"] = prep_or_seat
@@ -7891,13 +8008,13 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
             other_basic_notes[:1]
         )
     # D9230: "%" from the Other Basic Services table. When covered,
-    # Limitations is the frequency in the table's first note; otherwise (or
-    # when not covered) "No Frequency".
+    # Limitations is the frequency in the table's first note, else "No
+    # Frequency"; "Not Covered" when the code is not covered.
     nitrous = _dd_toolkit_code_percent(text, "D9230")
     if nitrous:
         found["nitrous_d9230"] = nitrous
     if nitrous == "Not Covered":
-        found["nitrous_d9230_limitations"] = "No Frequency"
+        found["nitrous_d9230_limitations"] = "Not Covered"
     elif nitrous or other_basic_notes:
         found["nitrous_d9230_limitations"] = _dd_toolkit_notes_frequency(
             other_basic_notes[:1]
@@ -7915,8 +8032,9 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     ortho_age = _dd_toolkit_ortho_max_age(text)
     if ortho_age:
         found["ortho_age_limits"] = ortho_age
-    # History: Office Visit answer (and its service dates) per label.
+    # History: service dates per label, "No History" when there are none.
     office_visit = _dd_toolkit_office_visit(layout_pages)
+    routine_dates = _dd_toolkit_routine_dates(layout_pages, text)
     for key, label in (
         ("exam", "exam"),
         ("prophy", "adult cleaning"),
@@ -7924,7 +8042,7 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
         ("fluoride", "fluoride"),
         ("pano_fmx", "full mouth x-rays"),
     ):
-        history = _dd_toolkit_history_value(office_visit.get(label))
+        history = _dd_toolkit_history(office_visit.get(label), routine_dates.get(label))
         if history:
             found[key] = history
     # D7953: value after the code in the Coverages search results. The
@@ -7932,7 +8050,8 @@ def extract_dd_toolkit_fields_from_pdf_bytes(pdf_bytes):
     bone_graft = _dd_toolkit_coverage_code_value(text, "D7953")
     if bone_graft:
         found["bone_graft_d7953"] = bone_graft
-    # Downgrades on Posterior Composites: the Minor Restorative notes as printed.
+    # Downgrades on Posterior Composites: all the Minor Restorative notes as
+    # printed, the veneer one included.
     if minor_notes:
         found["downgrades_posterior_composites"] = " ".join(minor_notes)
     payor_id = _dd_toolkit_payor_id(text)

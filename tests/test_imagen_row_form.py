@@ -4931,6 +4931,68 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(value("Not covered"), "Not covered")
         self.assertEqual(value("Yes"), "Yes")
 
+    def test_dd_toolkit_max_applies_to_reads_the_general_text(self):
+        def word(text, x0, top):
+            return {"text": text, "x0": x0, "x1": x0 + 5 * len(text), "top": top}
+
+        ortho = ((("PPO", 23), ("Dentist", 42), ("Orthodontic", 138), ("on", 206),
+                  ("orthodontic", 217), ("services.", 260), ("Lifetime", 507)),
+                 (("Premier", 23), ("Dentist", 54)))
+        general = ((("General", 138), ("on", 206), ("all", 217), ("services.", 229),
+                    ("01/01/2026", 488)), (("Premier", 23), ("Dentist", 54)))
+        for order in (ortho + general, general + ortho):
+            rows = ((("Maximum", 23), ("Individual", 251)),
+                    (("applies", 289), ("to", 317), ("Benefit", 507), ("Periods", 536))) + order
+            words = [word(t, x, 20 * i) for i, items in enumerate(rows) for t, x in items]
+            self.assertEqual(
+                imagen_row_form._dd_toolkit_deductible_applies_to([words], "maximum"),
+                "on all services.",
+            )
+
+    def test_dd_toolkit_history_without_a_date(self):
+        history = imagen_row_form._dd_toolkit_history
+        self.assertEqual(history("Yes", None), "No History")
+        self.assertEqual(history("No Not covered due to the patient's age", None), "No History")
+        self.assertEqual(history("No Payment was issued on service date of 06/13/2026", ["01/01/2020"]),
+                         "Payment was issued on service date of 06/13/2026")
+        # Office Visit can say only "Yes" while Routine Procedures has the date.
+        self.assertEqual(history("Yes", ["05/18/2026"]), "Service date of 05/18/2026")
+        self.assertEqual(history(None, None), "")
+
+        def page(*lines):
+            return [{"text": t, "x0": 20 + 60 * j, "x1": 70 + 60 * j, "top": 20 * i, "bottom": 20 * i + 8}
+                    for i, line in enumerate(lines) for j, t in enumerate(line.split())]
+
+        table = ("Procedures Eligible Service Dates", "Exam Yes", "Full Mouth X-rays Yes 05/18/2026", "Coverages")
+        text = "Patient Name: DIANE L MEYER Client/Sub-Client#: 5337-0009"
+        dates = imagen_row_form._dd_toolkit_routine_dates
+        self.assertEqual(dates([page(*table)], text), {"full mouth x-rays": ["05/18/2026"]})
+        self.assertEqual(dates([page("Patient Name: JODY ZELLMANN", *table)], text), {})
+        self.assertEqual(dates([page("Patient Name: Diane Meyer", *table)], text),
+                         {"full mouth x-rays": ["05/18/2026"]})
+
+    def test_dd_toolkit_ortho_deductible(self):
+        ortho = imagen_row_form._dd_toolkit_ortho_deductible
+        self.assertEqual(ortho("*** There is no deductible for this contract ***", ""), "No Ded")
+        self.assertEqual(ortho("", "The Deductible does not apply to X-rays and orthodontic services."), "No Ded")
+        self.assertEqual(ortho("", "on basic and major services."), "No Ded")
+        self.assertEqual(ortho("", "on orthodontic services."), "Ded Apply to Ortho")
+        self.assertEqual(ortho("", ""), "No Info")
+
+    def test_dd_toolkit_filling_and_crown_notes(self):
+        veneer = ("Labial (laminate) veneers are payable if the tooth qualifies for a crown "
+                  "for people 12 and older, 1 per 7 years.")
+        covered = "Posterior composite resin restorations are covered services."
+        filling = imagen_row_form._dd_toolkit_filling_notes
+        self.assertEqual(filling([veneer, covered]), [covered])
+        self.assertEqual(imagen_row_form._dd_toolkit_notes_frequency(filling([veneer, covered])), "No Frequency")
+        crown = imagen_row_form._dd_toolkit_crown_limitation
+        cast = "Cast restorations (including crowns and onlays) are payable once in any seven-year period."
+        inlay = "Metallic inlays are covered benefits."
+        self.assertEqual(crown([cast, inlay]), cast)
+        self.assertEqual(crown([inlay, cast]), cast)
+        self.assertEqual(crown([inlay]), "No Frequency")
+
     def test_dd_toolkit_file_is_named_after_the_insurance_company(self):
         name = imagen_row_form.output_pdf_download_name
         values = {"patient_name": "Jane Doe", "pms_payer": "DD Toolkit", "pms_patient_id": "1",
