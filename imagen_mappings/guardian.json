@@ -35,8 +35,8 @@
   },
   "F6": {
    "type": "table_row",
-   "after": "^Plan maximums",
-   "row": "In network",
+   "after": "^Plan (?:maximums|allowance)\\b",
+   "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
    "occurrence": 1,
    "pick": "money",
    "index": 0,
@@ -45,12 +45,13 @@
     "out": {
      "row": "Dental Out of network"
     }
-   }
+   },
+   "before": "^(?:MaxRollover|Search coverage)"
   },
   "F7": {
    "type": "table_row",
-   "after": "^Plan maximums",
-   "row": "In network",
+   "after": "^Plan (?:maximums|allowance)\\b",
+   "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
    "occurrence": 1,
    "pick": "money",
    "index": 1,
@@ -59,7 +60,8 @@
     "out": {
      "row": "Dental Out of network"
     }
-   }
+   },
+   "before": "^(?:MaxRollover|Search coverage)"
   },
   "F8": {
    "type": "first_of",
@@ -67,8 +69,8 @@
     {
      "type": "table_row",
      "after": "^Deductibles",
-     "before": "^Plan maximums",
-     "row": "In network",
+     "before": "^Plan (?:maximums|allowance)\\b",
+     "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
      "occurrence": 1,
      "pick": "money",
      "index": 0,
@@ -76,7 +78,7 @@
     },
     {
      "type": "regex",
-     "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bIn[- ]network\\b).*\\n)+Plan maximums",
+     "pattern": "^Deductibles\\s*\\n(?:(?!Plan (?:maximums|allowance)\\b|(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)).*\\n)+Plan (?:maximums|allowance)\\b",
      "found": "No Ded"
     }
    ],
@@ -86,7 +88,7 @@
       {
        "type": "table_row",
        "after": "^Deductibles",
-       "before": "^Plan maximums",
+       "before": "^Plan (?:maximums|allowance)\\b",
        "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b",
        "occurrence": 1,
        "pick": "money",
@@ -103,8 +105,8 @@
     {
      "type": "table_row",
      "after": "^Deductibles",
-     "before": "^Plan maximums",
-     "row": "In network",
+     "before": "^Plan (?:maximums|allowance)\\b",
+     "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
      "occurrence": 1,
      "pick": "money",
      "index": -1,
@@ -112,7 +114,7 @@
     },
     {
      "type": "regex",
-     "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bIn[- ]network\\b).*\\n)+Plan maximums",
+     "pattern": "^Deductibles\\s*\\n(?:(?!Plan (?:maximums|allowance)\\b|(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)).*\\n)+Plan (?:maximums|allowance)\\b",
      "found": "No Ded"
     }
    ],
@@ -122,7 +124,7 @@
       {
        "type": "table_row",
        "after": "^Deductibles",
-       "before": "^Plan maximums",
+       "before": "^Plan (?:maximums|allowance)\\b",
        "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b",
        "occurrence": 1,
        "pick": "money",
@@ -139,8 +141,8 @@
     {
      "type": "table_row",
      "after": "^Deductibles",
-     "before": "^Plan maximums",
-     "row": "In network",
+     "before": "^Plan (?:maximums|allowance)\\b",
+     "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
      "occurrence": 2,
      "pick": "money",
      "index": 0,
@@ -149,8 +151,8 @@
     {
      "type": "table_row",
      "after": "^Deductibles",
-     "before": "^Plan maximums",
-     "row": "In network",
+     "before": "^Plan (?:maximums|allowance)\\b",
+     "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
      "occurrence": 2,
      "pick": "\\b\\d+(?=\\s*per\\s+family)",
      "index": 0,
@@ -158,7 +160,7 @@
     },
     {
      "type": "regex",
-     "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bIn[- ]network\\b).*\\n)+Plan maximums",
+     "pattern": "^Deductibles\\s*\\n(?:(?!Plan (?:maximums|allowance)\\b|(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)).*\\n)+Plan (?:maximums|allowance)\\b",
      "found": "No Ded"
     }
    ],
@@ -168,7 +170,7 @@
       {
        "type": "table_row",
        "after": "^Deductibles",
-       "before": "^Plan maximums",
+       "before": "^Plan (?:maximums|allowance)\\b",
        "row": "Family",
        "occurrence": 1,
        "pick": "money",
@@ -178,7 +180,7 @@
       {
        "type": "table_row",
        "after": "^Deductibles",
-       "before": "^Plan maximums",
+       "before": "^Plan (?:maximums|allowance)\\b",
        "row": "Family",
        "occurrence": 1,
        "pick": "\\b\\d+(?=\\s*per\\s+family)",
@@ -195,8 +197,8 @@
     {
      "type": "table_row",
      "after": "^Deductibles",
-     "before": "^Plan maximums",
-     "row": "In network",
+     "before": "^Plan (?:maximums|allowance)\\b",
+     "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
      "occurrence": 2,
      "pick": "money",
      "index": -1,
@@ -205,8 +207,8 @@
     {
      "type": "table_row",
      "after": "^Deductibles",
-     "before": "^Plan maximums",
-     "row": "In network",
+     "before": "^Plan (?:maximums|allowance)\\b",
+     "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
      "occurrence": 2,
      "pick": "\\b\\d+\\b",
      "index": -1,
@@ -214,7 +216,7 @@
     },
     {
      "type": "regex",
-     "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bIn[- ]network\\b).*\\n)+Plan maximums",
+     "pattern": "^Deductibles\\s*\\n(?:(?!Plan (?:maximums|allowance)\\b|(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)).*\\n)+Plan (?:maximums|allowance)\\b",
      "found": "No Ded"
     }
    ],
@@ -224,7 +226,7 @@
       {
        "type": "table_row",
        "after": "^Deductibles",
-       "before": "^Plan maximums",
+       "before": "^Plan (?:maximums|allowance)\\b",
        "row": "Family",
        "occurrence": 1,
        "pick": "money",
@@ -234,7 +236,7 @@
       {
        "type": "table_row",
        "after": "^Deductibles",
-       "before": "^Plan maximums",
+       "before": "^Plan (?:maximums|allowance)\\b",
        "row": "Family",
        "occurrence": 1,
        "pick": "\\b\\d+\\b",
@@ -251,8 +253,8 @@
     {
      "type": "table_row",
      "after": "^Deductibles",
-     "before": "^Plan maximums",
-     "row": "In network",
+     "before": "^Plan (?:maximums|allowance)\\b",
+     "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
      "occurrence": 1,
      "pick": "yes_no",
      "index": 0,
@@ -264,7 +266,7 @@
     {
      "type": "table_row",
      "after": "^Deductibles",
-     "before": "^Plan maximums",
+     "before": "^Plan (?:maximums|allowance)\\b",
      "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b",
      "occurrence": 1,
      "pick": "yes_no",
@@ -281,7 +283,7 @@
       {
        "type": "table_row",
        "after": "^Deductibles",
-       "before": "^Plan maximums",
+       "before": "^Plan (?:maximums|allowance)\\b",
        "row": "\\$[\\d,.]+\\s+(?:Yes|No)\\b",
        "occurrence": 1,
        "pick": "yes_no",
@@ -310,7 +312,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Cleanings",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -331,7 +333,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Fillings",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -352,7 +354,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Bridge",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -373,7 +375,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Endodontics",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -394,7 +396,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Periodontics",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -415,7 +417,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Oral Surgery",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -454,7 +456,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Exams",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -475,7 +477,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Exams",
    "column": "Message**",
    "bullet": "Oral evaluations",
@@ -493,7 +495,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Exams",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -514,7 +516,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Palliative",
    "column": "Message**",
    "bullet": "\\(D0140\\) is covered",
@@ -532,7 +534,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "X-Rays",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -553,7 +555,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "X-Rays",
    "column": "Message**",
    "bullet": "\\(D0210\\) or panoramic|\\(D0330\\)",
@@ -571,7 +573,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "X-Rays",
    "column": "Message**",
    "bullet": "D0210\\).*\\bor\\b.*D0330|D0330\\).*\\bor\\b.*D0210",
@@ -589,7 +591,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Fillings",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -610,7 +612,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "X-Rays",
    "column": "Message**",
    "bullet": "D0220",
@@ -628,7 +630,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "X-Rays",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -649,7 +651,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "X-Rays",
    "column": "Message**",
    "bullet": "Bitewing",
@@ -667,7 +669,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Cleanings",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -688,7 +690,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Cleanings",
    "column": "Message**",
    "bullet": "Prophylaxis \\(cleaning\\)",
@@ -706,7 +708,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Fluoride",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -727,10 +729,10 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Fluoride",
    "column": "Message**",
-   "bullet": "Fluoride.*\\bonce\\b",
+   "bullet": "Fluoride.*\\b(?:once|twice|\\w+ times)\\b",
    "frequency": true,
    "default": "No Frequency"
   },
@@ -748,7 +750,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Fluoride",
      "column": "Message**",
      "bullet": "up to age \\d+",
@@ -766,7 +768,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Fluoride",
      "column": "Message**",
      "bullet": "\\bno\\s+age\\s+limit",
@@ -785,7 +787,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Sealants",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -806,10 +808,10 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Sealants",
    "column": "Message**",
-   "bullet": "Sealant.*\\bonce\\b",
+   "bullet": "Sealant.*\\b(?:once|twice|\\w+ times)\\b",
    "frequency": true,
    "default": "No Frequency"
   },
@@ -824,7 +826,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Sealants",
    "column": "Message**",
    "bullet": "up to age \\d+",
@@ -842,7 +844,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Sealants",
    "column": "Message**",
    "bullet": "permanent molars",
@@ -860,7 +862,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Fillings",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -881,10 +883,10 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Fillings",
    "column": "Message**",
-   "bullet": "\\bonce\\b",
+   "bullet": "\\b(?:once|twice|\\w+ times)\\b",
    "frequency": true,
    "default": "No Frequency"
   },
@@ -899,7 +901,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Fillings",
    "column": "Message**",
    "bullet": "alternate",
@@ -917,7 +919,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Endodontics",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -938,7 +940,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Endodontics",
    "column": "Message**",
    "bullet": "D3310",
@@ -956,7 +958,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Oral Surgery",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -977,7 +979,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Oral Surgery",
    "column": "Message**",
    "bullet": "D7140|extraction",
@@ -995,7 +997,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Oral Surgery",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1016,7 +1018,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Oral Surgery",
    "column": "Message**",
    "bullet": "D7210|extraction",
@@ -1026,7 +1028,7 @@
   "F52": {
    "type": "regex",
    "after": "^Search coverage by CDT code",
-   "pattern": "^7953 Search[\\s\\S]*?^In-Network\\s+\\w+\\s+(\\d{1,3}%)",
+   "pattern": "^7953 Search(?:(?!^Plan options)[\\s\\S])*?^(?!Out-)[A-Za-z][^\\n\\d%]*\\s(\\d{1,3}%)",
    "default": "Not Covered",
    "network": {
     "out": {
@@ -1037,7 +1039,7 @@
   "F53": {
    "type": "regex",
    "after": "^Search coverage by CDT code",
-   "pattern": "^7953 Search[\\s\\S]*?^In-Network\\s+\\w+\\s+\\d{1,3}%\\s+(.+)\\n(?!Out-Network)(.*)",
+   "pattern": "^7953 Search(?:(?!^Plan options)[\\s\\S])*?^(?!Out-)[A-Za-z][^\\n\\d%]*\\s\\d{1,3}%\\s+(.+)\\n(?!Out-Network)(.*)",
    "template": "{1} {2}"
   },
   "F54": {
@@ -1051,7 +1053,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Periodontal Maintenance",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1075,7 +1077,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Periodontal Maintenance",
      "column": "Message**",
      "bullet": "combined maximum",
@@ -1092,31 +1094,70 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Periodontal Maintenance",
      "column": "Message**",
      "bullet": "\\(D4910\\) is covered (?:once|twice|\\w+ times|\\d)",
+     "frequency": true
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
+     "row": "Cleanings",
+     "column": "Message**",
+     "bullet": "D1110.*\\bor periodontal maintenance \\(D4910\\)",
      "frequency": true
     }
    ],
    "default": "No Frequency"
   },
   "F56": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
+     "row": "Periodontal Maintenance",
+     "column": "Message**",
+     "bullet": "combined maximum.*prophylaxis|D1110.*\\bor periodontal maintenance \\(D4910\\)",
+     "found": "Yes"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
+     "row": "Cleanings",
+     "column": "Message**",
+     "bullet": "combined maximum.*prophylaxis|D1110.*\\bor periodontal maintenance \\(D4910\\)",
+     "found": "Yes"
+    }
    ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "Periodontal Maintenance",
-   "column": "Message**",
-   "bullet": "combined maximum.*prophylaxis|D1110.*\\bor periodontal maintenance \\(D4910\\)",
-   "found": "Yes",
    "missing": "No"
   },
   "F57": {
@@ -1130,7 +1171,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Periodontics",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1151,7 +1192,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Periodontics",
    "column": "Message**",
    "bullet": "D4341",
@@ -1169,7 +1210,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Periodontics",
    "column": "Message**",
    "bullet": "Submission must include",
@@ -1197,7 +1238,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Periodontics",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1218,10 +1259,10 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Periodontics",
    "column": "Message**",
-   "bullet": "D4355\\) is considered once",
+   "bullet": "D4355\\) is (?:considered|covered) (?:once|twice|\\w+ times)",
    "frequency": true,
    "default": "No Frequency"
   },
@@ -1236,7 +1277,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Crown",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1260,7 +1301,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Crown",
      "column": "Message**",
      "bullet": "Replacement of an inlay",
@@ -1278,7 +1319,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Crown",
      "column": "Message**",
      "bullet": "Replacement of an inlay"
@@ -1297,7 +1338,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Crown",
    "column": "Message**",
    "bullet": "alternate",
@@ -1315,7 +1356,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Crown",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1336,7 +1377,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Crown",
    "column": "Message**",
    "bullet": "D2950",
@@ -1357,7 +1398,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Bridge",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1381,7 +1422,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Bridge",
      "column": "Message**",
      "bullet": "Replacement of a denture",
@@ -1399,7 +1440,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Bridge",
      "column": "Message**",
      "bullet": "Replacement of a denture"
@@ -1418,7 +1459,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Implants",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1439,10 +1480,10 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Implants",
    "column": "Message**",
-   "bullet": "D6010|\\bonce\\b",
+   "bullet": "D6010|\\b(?:once|twice|\\w+ times)\\b",
    "frequency": true,
    "default": "No Frequency"
   },
@@ -1457,7 +1498,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Implants",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1478,10 +1519,10 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Implants",
    "column": "Message**",
-   "bullet": "D6057|\\bonce\\b",
+   "bullet": "D6057|\\b(?:once|twice|\\w+ times)\\b",
    "frequency": true,
    "default": "No Frequency"
   },
@@ -1496,7 +1537,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Implants",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1517,10 +1558,10 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Implants",
    "column": "Message**",
-   "bullet": "D6058|\\bonce\\b",
+   "bullet": "D6058|\\b(?:once|twice|\\w+ times)\\b",
    "frequency": true,
    "default": "No Frequency"
   },
@@ -1535,7 +1576,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Palliative",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1556,7 +1597,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Palliative",
    "column": "Message**",
    "bullet": "D9110",
@@ -1574,7 +1615,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Anesthesia",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1595,7 +1636,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Anesthesia",
    "column": "Message**",
    "bullet": "D9223",
@@ -1613,7 +1654,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Anesthesia",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1634,7 +1675,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Anesthesia",
    "column": "Message**",
    "bullet": "D9230",
@@ -1652,7 +1693,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Fillings",
    "column": "Coinsurance",
    "extract": "(\\d{1,3}%)",
@@ -1673,7 +1714,7 @@
     "Last Visit*"
    ],
    "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+   "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
    "row": "Other Basic",
    "column": "Message**",
    "bullet": "D9944",
@@ -1695,7 +1736,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Orthodontics",
      "column": "Coinsurance",
      "extract": "(\\d{1,3}%)"
@@ -1711,7 +1752,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Orthodontics",
      "column": "Message**",
      "extract": "^\\W*(Not Covered)\\b"
@@ -1731,7 +1772,7 @@
         "Last Visit*"
        ],
        "align": "left",
-       "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+       "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
        "row": "Orthodontics",
        "column": "Coinsurance",
        "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
@@ -1747,7 +1788,7 @@
         "Last Visit*"
        ],
        "align": "left",
-       "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+       "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
        "row": "Orthodontics",
        "column": "Message**",
        "extract": "^\\W*(Not Covered)\\b"
@@ -1787,12 +1828,13 @@
     },
     {
      "type": "table_row",
-     "after": "^Plan maximums",
-     "row": "In network",
+     "after": "^Plan (?:maximums|allowance)\\b",
+     "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
      "occurrence": 2,
      "pick": "money",
      "index": -2,
-     "money": true
+     "money": true,
+     "before": "^(?:MaxRollover|Search coverage)"
     }
    ],
    "network": {
@@ -1808,12 +1850,13 @@
       },
       {
        "type": "table_row",
-       "after": "^Plan maximums",
+       "after": "^Plan (?:maximums|allowance)\\b",
        "row": "Orthodontic Out of network",
        "occurrence": 1,
        "pick": "money",
        "index": -2,
-       "money": true
+       "money": true,
+       "before": "^(?:MaxRollover|Search coverage)"
       }
      ]
     }
@@ -1832,12 +1875,13 @@
     },
     {
      "type": "table_row",
-     "after": "^Plan maximums",
-     "row": "In network",
+     "after": "^Plan (?:maximums|allowance)\\b",
+     "row": "(?!(?:Out|Individual|Family|Dental|Orthodontic|network)\\b)[A-Za-z][^$\\d]*(?:\\$|\\d+\\s+per\\s+family)",
      "occurrence": 2,
      "pick": "money",
      "index": -1,
-     "money": true
+     "money": true,
+     "before": "^(?:MaxRollover|Search coverage)"
     }
    ],
    "network": {
@@ -1853,12 +1897,13 @@
       },
       {
        "type": "table_row",
-       "after": "^Plan maximums",
+       "after": "^Plan (?:maximums|allowance)\\b",
        "row": "Orthodontic Out of network",
        "occurrence": 1,
        "pick": "money",
        "index": -1,
-       "money": true
+       "money": true,
+       "before": "^(?:MaxRollover|Search coverage)"
       }
      ]
     }
@@ -1877,7 +1922,7 @@
     },
     {
      "type": "regex",
-     "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bOrtho).*\\n)+Plan maximums",
+     "pattern": "^Deductibles\\s*\\n(?:(?!Plan (?:maximums|allowance)\\b|.*\\bOrtho).*\\n)+Plan (?:maximums|allowance)\\b",
      "found": "Ded does not apply to Ortho"
     }
    ]
@@ -1896,7 +1941,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Exams",
      "column": "Last Visit*",
      "extract": "(\\d{1,2}/\\d{1,2}/\\d{2,4})",
@@ -1913,7 +1958,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Exams",
      "column": "Last Visit*",
      "contains_map": {
@@ -1936,7 +1981,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Cleanings",
      "column": "Last Visit*",
      "extract": "(\\d{1,2}/\\d{1,2}/\\d{2,4})",
@@ -1953,7 +1998,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Cleanings",
      "column": "Last Visit*",
      "contains_map": {
@@ -1976,7 +2021,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "X-Rays",
      "column": "Last Visit*",
      "extract": "Bitewings:\\s*(\\d{1,2}/\\d{1,2}/\\d{2,4})",
@@ -1993,7 +2038,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "X-Rays",
      "column": "Last Visit*",
      "contains_map": {
@@ -2017,7 +2062,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Fluoride",
      "column": "Last Visit*",
      "extract": "(\\d{1,2}/\\d{1,2}/\\d{2,4})",
@@ -2034,7 +2079,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "Fluoride",
      "column": "Last Visit*",
      "contains_map": {
@@ -2057,7 +2102,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "X-Rays",
      "column": "Last Visit*",
      "extract": "panoramic:\\s*(\\d{1,2}/\\d{1,2}/\\d{2,4})",
@@ -2074,7 +2119,7 @@
       "Last Visit*"
      ],
      "align": "left",
-     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "starts": "[^\\t]+\\t(?:In-|[^\\t]+\\t[^\\t]+\\t|\\t\\t\\t•)",
      "row": "X-Rays",
      "column": "Last Visit*",
      "contains_map": {

@@ -3920,6 +3920,60 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(read(38, "Fluoride", fluoride % "up to age 19,"), "0 - 19")
         self.assertEqual(read(38, "Fluoride", "Other note."), "")
 
+    def test_guardian_reads_any_network_name(self):
+        # Some plans print their network's name instead of "In network".
+        text = (
+            "Search coverage by CDT code\n7953 Search\nImplants\n"
+            "DG Preferred Major 70% Implant procedures are covered without\n"
+            "review, when there is a liability.\nOut-Network Major 60%\nPlan options\n"
+            "Deductibles\nIndividual Out of\n$75.00 Yes $75.00\nDental network\n"
+            "DG Preferred $50.00 Yes $0.00\nOut of\nFamily Dental 3 per family Yes 2\nnetwork\n"
+            "DG Preferred 3 per family Yes 3\nPlan Allowance\n"
+            "Dental Out of network $2,500.00 $2,000.00\nDG Preferred $3,000.00 $2,014.00\n"
+            "Orthodontic Out of network $1,000.00 $1,000.00 $900.00\n"
+            "DG Preferred $2,000.00 $2,000.00 $1,900.00\nMaxRollover summary\nThreshold $1000\n"
+        )
+        values = {"individual_deductible": "$50.00", "individual_deductible_met": "$0.00"}
+        for number, expected in ((6, "$3000.00"), (7, "$2014.00"), (8, "$50.00"), (9, "$0.00"),
+                                 (10, "$150.00"), (11, "$150.00"), (52, "70%"),
+                                 (88, "$2000.00"), (89, "$1900.00")):
+            self.assertEqual(self._guardian(number, text, values=values), expected, number)
+        self.assertEqual(self._guardian(6, text, network="out"), "$2500.00")
+        self.assertEqual(self._guardian(52, text, network="out"), "60%")
+        # Without ortho rows, the rollover amounts are not an ortho maximum.
+        no_ortho = re.sub(r"Orthodontic Out.*\nDG Preferred.*\n", "", text)
+        self.assertEqual(self._guardian(88, no_ortho), "")
+        # No percentage in the code search: a later table is not read instead.
+        not_covered = (
+            "Search coverage by CDT code\n7953 Search\nImplants\nPlacement of an implant (D6010,\n"
+            "D6013) is not covered.\nPlan options\nCleanings In- Preventive 100%\nPreventive 100%\n"
+        )
+        self.assertEqual(self._guardian(52, not_covered), "Not Covered")
+
+        def page(service, message):
+            rows = [(10, [("Service", 10), ("Network", 100), ("Category", 160), ("Coinsurance", 230),
+                          ("Message**", 300), ("Last", 600), ("Visit*", 630)]),
+                    (30, [(service, 10), ("DG", 100), ("Preventive", 160), ("100%", 230),
+                          ("\u2022 " + message, 300), ("11/09/2026", 600)]),
+                    (50, [("Preferred", 100)]),
+                    (70, [("Preventive", 160), ("80%", 230)])]
+            return [{"text": t, "x0": x, "x1": x + 30, "top": y, "bottom": y + 8}
+                    for y, row in rows for t, x in row]
+
+        shared = [page("Cleanings/Prophy", "Prophylaxis (cleaning) (D1110, D1120) or periodontal "
+                       "maintenance (D4910) is covered twice in any 12 consecutive month period.")]
+        self.assertEqual(self._guardian(14, "", shared), "100%")
+        self.assertEqual(self._guardian(14, "", shared, "out"), "80%")
+        self.assertEqual(self._guardian(92, "", shared), "Last DOS 11/09/2026")
+        # The shared frequency can be printed in the Cleanings row only.
+        for number in (35, 55):
+            self.assertEqual(self._guardian(number, "", shared), "twice in any 12 consecutive month period")
+        self.assertEqual(self._guardian(56, "", shared), "Yes")
+        fluoride = [page("Fluoride", "Fluoride (D1206) is covered twice in any 12 consecutive month period.")]
+        self.assertEqual(self._guardian(37, "", fluoride), "twice in any 12 consecutive month period")
+        debridement = [page("Periodontics", "Full mouth debridement (D4355) is covered once per lifetime.")]
+        self.assertEqual(self._guardian(63, "", debridement), "once per lifetime")
+
     def test_guardian_upload_needs_network_status(self):
         import excel_comparison
 

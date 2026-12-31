@@ -24,6 +24,7 @@ filled BV and EV output PDFs.
 | # | Rule | Where it comes from |
 |---|---|---|
 | R1 | In reads the In-Network values, Out the Out-Network values | Provider Network Status, typed first |
+| R1a | The In-Network row can carry the plan's own network name, e.g. "DG Preferred"; "Plan Allowance" is the same table as "Plan maximums" | Second layout, 12/31 |
 | R2 | A percentage is the Coinsurance of the service row | Markers |
 | R3 | Limitations is the frequency in the row's Message note about that code | Markers |
 | R4 | No matching note gives `No Frequency` | Notes |
@@ -35,7 +36,7 @@ filled BV and EV output PDFs.
 |---|---|
 | F4 | Typed by the user before the upload |
 | F8 - F11 | Only from the Deductibles table; In gives `No Ded` when it has no In row |
-| F55 | Combined maximum, else the D4910 frequency |
+| F55 | Combined maximum, else the D4910 frequency, else the one shared with D1110 in the Cleanings row |
 | F10 / F11 | The family amount, or members per family (F11: still open) times the individual deductible (F8) |
 | F20 | `Yes` when the missing tooth exclusion applies, else `No` |
 | F86 - F90 | All `Not Covered` when the Orthodontics row says so |
@@ -46,7 +47,7 @@ filled BV and EV output PDFs.
 | F30 / F84 | Percentage of the **Fillings** row; see Q2 |
 | F38, F41, F87 | `0 - ` and the age; see Q1. F38 is `No Age Limit` when the note says so |
 | F42 | `unrestored permanent molars` from the note, else `No` |
-| F56 | `Yes` when a note combines or shares the D1110 and D4910 frequency, else `No` |
+| F56 | `Yes` when a note combines or shares the D1110 and D4910 frequency (Periodontal Maintenance or Cleanings row), else `No` |
 | F45, F66 | `Yes` when a note says so, else `No` |
 | F52 / F53 | CDT code search for 7953; `Not Covered` when absent |
 | F59 | `All 4 Quads - ` and the x-ray / charting note; `All 4 Quads` without the note |
