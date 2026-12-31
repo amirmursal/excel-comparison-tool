@@ -36,13 +36,15 @@ filled BV and EV output PDFs.
 | F4 | Typed by the user before the upload |
 | F8 - F11 | Only from the Deductibles table; In gives `No Ded` when it has no In row |
 | F55 | Combined maximum, else the D4910 frequency |
-| F10 / F11 | The family amount, or members per family (or still open) times the individual amount |
+| F10 / F11 | The family amount, or members per family (F11: still open) times the individual deductible (F8) |
+| F20 | `Yes` when the missing tooth exclusion applies, else `No` |
+| F86 - F90 | All `Not Covered` when the Orthodontics row says so |
 | F12 | `Basic & Major only`, or `Preventive, Basic & Major`; In uses the Out row when there is no In row |
 | F13 | Always `No Info on web` |
 | F16 / F70 | Bridge row |
 | F26 | D0140 note, in the Palliative row |
 | F30 / F84 | Percentage of the **Fillings** row; see Q2 |
-| F38, F41, F87 | `0 - ` and the age; see Q1 |
+| F38, F41, F87 | `0 - ` and the age; see Q1. F38 is `No Age Limit` when the note says so |
 | F42 | `unrestored permanent molars` from the note, else `No` |
 | F56 | `Yes` when a note combines or shares the D1110 and D4910 frequency, else `No` |
 | F45, F66 | `Yes` when a note says so, else `No` |

@@ -11,13 +11,13 @@
  "fields": {
   "F1": {
    "type": "regex",
-   "pattern": "^Group name[^\\n]*\\n(.+?)\\s+\\d{5,}\\s+\\d+[ \\t]*(?:\\n((?:(?!•).+\\n){1,2})(?=•)|$)",
+   "pattern": "^Group name[^\\n]*\\n(.+?)[ \\t]+\\d{5,}(?:[ \\t]+\\d+)?[ \\t]*(?:\\n((?:(?!•).+\\n){1,2})(?=•)|$)",
    "template": "{1} {2}",
    "one_line": true
   },
   "F2": {
    "type": "regex",
-   "pattern": "^Group name[^\\n]*\\n.+?\\s+(\\d{5,})\\s+\\d+\\s*$"
+   "pattern": "^Group name[^\\n]*\\n.+?[ \\t]+(\\d{5,})(?:[ \\t]+\\d+)?[ \\t]*$"
   },
   "F3": {
    "type": "regex",
@@ -210,7 +210,7 @@
      "occurrence": 2,
      "pick": "\\b\\d+\\b",
      "index": -1,
-     "times_field": "F9"
+     "times_field": "F8"
     },
     {
      "type": "regex",
@@ -239,7 +239,7 @@
        "occurrence": 1,
        "pick": "\\b\\d+\\b",
        "index": -1,
-       "times_field": "F9"
+       "times_field": "F8"
       }
      ]
     }
@@ -429,8 +429,8 @@
    "type": "regex",
    "pattern": "Missing tooth exclusion applies:\\s*(\\w+)",
    "map": {
-    "No": "No MTC",
-    "Yes": "MTC"
+    "No": "No",
+    "Yes": "Yes"
    }
   },
   "F21": {
@@ -735,22 +735,44 @@
    "default": "No Frequency"
   },
   "F38": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
-   ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "Fluoride",
-   "column": "Message**",
-   "bullet": "up to age \\d+",
-   "extract": "up to age (\\d+)",
-   "extract_template": "0 - {1}"
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Fluoride",
+     "column": "Message**",
+     "bullet": "up to age \\d+",
+     "extract": "up to age (\\d+)",
+     "extract_template": "0 - {1}"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Fluoride",
+     "column": "Message**",
+     "bullet": "\\bno\\s+age\\s+limit",
+     "found": "No Age Limit"
+    }
+   ]
   },
   "F39": {
    "type": "column",
@@ -1660,65 +1682,205 @@
    "bullet_next": 1
   },
   "F86": {
-   "type": "column",
-   "columns": [
-    "Service",
-    "Network",
-    "Category",
-    "Coinsurance",
-    "Message**",
-    "Last Visit*"
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Orthodontics",
+     "column": "Coinsurance",
+     "extract": "(\\d{1,3}%)"
+    },
+    {
+     "type": "column",
+     "columns": [
+      "Service",
+      "Network",
+      "Category",
+      "Coinsurance",
+      "Message**",
+      "Last Visit*"
+     ],
+     "align": "left",
+     "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+     "row": "Orthodontics",
+     "column": "Message**",
+     "extract": "^\\W*(Not Covered)\\b"
+    }
    ],
-   "align": "left",
-   "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
-   "row": "Orthodontics",
-   "column": "Coinsurance",
-   "extract": "(\\d{1,3}%)",
    "network": {
     "out": {
-     "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+     "rules": [
+      {
+       "type": "column",
+       "columns": [
+        "Service",
+        "Network",
+        "Category",
+        "Coinsurance",
+        "Message**",
+        "Last Visit*"
+       ],
+       "align": "left",
+       "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+       "row": "Orthodontics",
+       "column": "Coinsurance",
+       "extract": "\\d{1,3}%\\s+(\\d{1,3}%)"
+      },
+      {
+       "type": "column",
+       "columns": [
+        "Service",
+        "Network",
+        "Category",
+        "Coinsurance",
+        "Message**",
+        "Last Visit*"
+       ],
+       "align": "left",
+       "starts": "[^\\t]+\\t(?:In-|\\t\\t\\t•)",
+       "row": "Orthodontics",
+       "column": "Message**",
+       "extract": "^\\W*(Not Covered)\\b"
+      }
+     ]
     }
    }
   },
   "F87": {
-   "type": "regex",
-   "pattern": "^Group name[^\\n]*\\n.+?\\s+\\d{5,}\\s+(\\d+)\\s*$",
-   "template": "0 - {1}"
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "switch",
+     "field": "F86",
+     "cases": {
+      "Not Covered": "Not Covered"
+     },
+     "else": ""
+    },
+    {
+     "type": "regex",
+     "pattern": "^Group name[^\\n]*\\n.+?\\s+\\d{5,}\\s+(\\d+)\\s*$",
+     "template": "0 - {1}"
+    }
+   ]
   },
   "F88": {
-   "type": "table_row",
-   "after": "^Plan maximums",
-   "row": "In network",
-   "occurrence": 2,
-   "pick": "money",
-   "index": -2,
-   "money": true,
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "switch",
+     "field": "F86",
+     "cases": {
+      "Not Covered": "Not Covered"
+     },
+     "else": ""
+    },
+    {
+     "type": "table_row",
+     "after": "^Plan maximums",
+     "row": "In network",
+     "occurrence": 2,
+     "pick": "money",
+     "index": -2,
+     "money": true
+    }
+   ],
    "network": {
     "out": {
-     "row": "Orthodontic Out of network",
-     "occurrence": 1
+     "rules": [
+      {
+       "type": "switch",
+       "field": "F86",
+       "cases": {
+        "Not Covered": "Not Covered"
+       },
+       "else": ""
+      },
+      {
+       "type": "table_row",
+       "after": "^Plan maximums",
+       "row": "Orthodontic Out of network",
+       "occurrence": 1,
+       "pick": "money",
+       "index": -2,
+       "money": true
+      }
+     ]
     }
    }
   },
   "F89": {
-   "type": "table_row",
-   "after": "^Plan maximums",
-   "row": "In network",
-   "occurrence": 2,
-   "pick": "money",
-   "index": -1,
-   "money": true,
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "switch",
+     "field": "F86",
+     "cases": {
+      "Not Covered": "Not Covered"
+     },
+     "else": ""
+    },
+    {
+     "type": "table_row",
+     "after": "^Plan maximums",
+     "row": "In network",
+     "occurrence": 2,
+     "pick": "money",
+     "index": -1,
+     "money": true
+    }
+   ],
    "network": {
     "out": {
-     "row": "Orthodontic Out of network",
-     "occurrence": 1
+     "rules": [
+      {
+       "type": "switch",
+       "field": "F86",
+       "cases": {
+        "Not Covered": "Not Covered"
+       },
+       "else": ""
+      },
+      {
+       "type": "table_row",
+       "after": "^Plan maximums",
+       "row": "Orthodontic Out of network",
+       "occurrence": 1,
+       "pick": "money",
+       "index": -1,
+       "money": true
+      }
+     ]
     }
    }
   },
   "F90": {
-   "type": "regex",
-   "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bOrtho).*\\n)+Plan maximums",
-   "found": "Ded does not apply to Ortho"
+   "type": "first_of",
+   "rules": [
+    {
+     "type": "switch",
+     "field": "F86",
+     "cases": {
+      "Not Covered": "Not Covered"
+     },
+     "else": ""
+    },
+    {
+     "type": "regex",
+     "pattern": "^Deductibles\\s*\\n(?:(?!Plan maximums|.*\\bOrtho).*\\n)+Plan maximums",
+     "found": "Ded does not apply to Ortho"
+    }
+   ]
   },
   "F91": {
    "type": "first_of",

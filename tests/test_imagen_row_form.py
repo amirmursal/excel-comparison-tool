@@ -3840,7 +3840,8 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         values = {"individual_deductible": "$50.00", "individual_deductible_met": "$25.00"}
         self.assertEqual(self._guardian(8, text), "$50.00")
         self.assertEqual(self._guardian(10, text, values=values), "$150.00")
-        self.assertEqual(self._guardian(11, text, values=values), "$50.00")
+        # Members still open x the individual deductible, not x its remaining amount.
+        self.assertEqual(self._guardian(11, text, values=values), "$100.00")
         self.assertEqual(self._guardian(12, text), "Basic & Major only")
         self.assertEqual(self._guardian(12, text, network="out"), "Preventive, Basic & Major")
 
@@ -3894,11 +3895,30 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertEqual(self._guardian(1, group % ("THERAPY MANAGEMENT", "CORPORATION\n")),
                          "THERAPY MANAGEMENT CORPORATION")
         self.assertEqual(self._guardian(1, group % ("TASKRABBIT, INC.", "")), "TASKRABBIT, INC.")
+        # No "Orthodontics age limit" column when the plan has no ortho.
+        no_age = "Group name Group number\nACME GLOBAL 00401674\nHOLDINGS LLC\n\u2022 The patient's plan is X.\n"
+        self.assertEqual(self._guardian(1, no_age), "ACME GLOBAL HOLDINGS LLC")
+        self.assertEqual(self._guardian(2, no_age), "00401674")
+        self.assertEqual(self._guardian(2, group % ("TASKRABBIT, INC.", "")), "00401674")
+        for network in ("in", "out"):
+            rows = [page("Orthodontics", "Not Covered.")]
+            # A row without ortho has no network, category or coinsurance.
+            rows[0] = [w for w in rows[0] if w["text"] not in ("In-", "Basic", "100%")]
+            self.assertEqual(self._guardian(86, "", rows, network), "Not Covered")
+            for number in (87, 88, 89, 90):
+                self.assertEqual(
+                    self._guardian(number, "", network=network,
+                                   values={"orthodontics_coverage": "Not Covered"}),
+                    "Not Covered", number)
         xrays = "Bitewings: 12/01/2026; FullMouth/ panoramic: Date Not Found"
         self.assertEqual(read(93, "X-Rays", "Note.", xrays), "Last DOS 12/01/2026")
         self.assertEqual(read(95, "X-Rays", "Note.", xrays), "No History")
-        self.assertEqual(self._guardian(20, "Missing tooth exclusion applies: Yes"), "MTC")
-        self.assertEqual(self._guardian(20, "Missing tooth exclusion applies: No"), "No MTC")
+        self.assertEqual(self._guardian(20, "Missing tooth exclusion applies: Yes"), "Yes")
+        self.assertEqual(self._guardian(20, "Missing tooth exclusion applies: No"), "No")
+        fluoride = "Fluoride (D1206, D1208) is covered %s subject to all other plan provisions."
+        self.assertEqual(read(38, "Fluoride", fluoride % "with no age limit,"), "No Age Limit")
+        self.assertEqual(read(38, "Fluoride", fluoride % "up to age 19,"), "0 - 19")
+        self.assertEqual(read(38, "Fluoride", "Other note."), "")
 
     def test_guardian_upload_needs_network_status(self):
         import excel_comparison
