@@ -62,7 +62,7 @@ COVERAGE_DETAIL_FORM_FIELDS = (
     ("oral_surgery", "Oral Surgery"),
     ("waiting_periods", "Waiting Periods? Y/N – Which procedures?"),
 )
-# Written straight into the PDF. Not shown as form inputs.
+# Filled from the PDF. Shown on the form, but not required.
 PDF_ONLY_FIELDS = (
     ("periodic_exams", "Periodic Exams (D0120)"),
     ("periodic_exams_limitations", "Periodic Exams (D0120) Limitations"),
@@ -232,15 +232,6 @@ EV_VERIFICATION_FORM_FIELDS = (
     ("date_verified", "Date Verified"),
 )
 DETAIL_FORM_FIELDS = BV_HISTORY_FORM_FIELDS + EV_VERIFICATION_FORM_FIELDS
-EV_FIELD_SECTIONS = (
-    ("Required from Link", FORM_FIELDS),
-    ("Personal Information", PERSONAL_DETAIL_FORM_FIELDS),
-    ("Benefit Breakdown", BENEFIT_DETAIL_FORM_FIELDS),
-    ("Coverage", COVERAGE_DETAIL_FORM_FIELDS),
-    ("Frequencies", EV_FREQUENCY_FORM_FIELDS),
-    ("Orthodontics", ORTHO_DETAIL_FORM_FIELDS),
-    ("Verification", EV_VERIFICATION_FORM_FIELDS),
-)
 BV_REQUIRED_FORM_FIELDS = (
     ("coordination_of_benefits", "Coordination of Benefits"),
     (
@@ -249,11 +240,6 @@ BV_REQUIRED_FORM_FIELDS = (
     ),
     ("missing_tooth_clause", "Missing Tooth Clause? Y/N"),
     ("fmx_pano_shared_freq", "FMX/Pano Shared freq? Yes/No"),
-)
-BV_FIELD_SECTIONS = (
-    ("", BV_REQUIRED_FORM_FIELDS),
-    ("Frequencies", BV_FREQUENCY_FORM_FIELDS),
-    ("History", BV_HISTORY_FORM_FIELDS),
 )
 # History is bold only when someone types it. Verification stays typed.
 HISTORY_MANUAL_FIELD_KEYS = tuple(key for key, _label in DETAIL_FORM_FIELDS)
@@ -313,6 +299,155 @@ EV_PLAN_NOTE_FIELD_KEYS = (
 )
 ALL_FORM_FIELD_KEYS = FORM_FIELD_KEYS + OPTIONAL_FORM_FIELD_KEYS + PDF_ONLY_FIELD_KEYS
 _FILL_FIELDS = FORM_FIELDS + OPTIONAL_FORM_FIELDS + PDF_ONLY_FIELDS
+
+
+def _wide_row(label, *fields):
+    """Row whose value spans Percentage + Limitations. A field is a key, or
+    (key, small label) when the row holds more than one input."""
+    return {
+        "label": label,
+        "fields": [(f, "") if isinstance(f, str) else f for f in fields],
+    }
+
+
+def _split_row(label, percentage, limitations=""):
+    """Row with its own Percentage and Limitations cells."""
+    return {"label": label, "percentage": percentage, "limitations": limitations}
+
+
+_GAP_ROW = {"gap": True}
+
+# The form page, row by row as in the BV output PDF (build_output_pdf_bytes).
+# test_form_rows_match_the_bv_pdf fails when the two differ.
+FORM_LAYOUT = (
+    ("Personal Information", (
+        _wide_row(
+            "Location Name/ Doctor Name",
+            ("location", "Location"), ("provider_name", "Provider Name"),
+        ),
+        _wide_row("Appointment Date", "appointment_date"),
+        _wide_row("Patient name, DOB", ("patient_name", "Name"), ("patient_dob", "DOB")),
+        _wide_row(
+            "Subscriber Name, DOB", ("subscriber_name", "Name"), ("subscriber_dob", "DOB")
+        ),
+        _wide_row("Subscriber ID #", "pms_subscriber_id"),
+        _wide_row("Patient ID #", "pms_patient_id"),
+        _wide_row(
+            "Insurance Company/Phone #",
+            ("pms_payer", "(PMS) Payer"),
+            ("insurance_company_phone", "Company/Phone # (printed on the PDF)"),
+        ),
+        _wide_row("Insurance Mailing Address", "insurance_mailing_address"),
+        _wide_row("Payer ID #", "payer_id"),
+        _wide_row("Plan ID", "plan_id"),
+        _wide_row("Group Name", "group_name"),
+        _wide_row("Group Number", "group_number"),
+        _wide_row("Provider Network Status", "provider_network_status"),
+        _wide_row("Coordination of Benefits", "coordination_of_benefits"),
+    )),
+    ("Benefit Breakdown", (
+        _wide_row("Effective Date of Plan", "effective_date_of_plan"),
+        _wide_row("Calendar or Fiscal Year", "calendar_or_fiscal_year"),
+        _wide_row("Annual Max Amount", "annual_max_amount"),
+        _wide_row("Annual Max Remaining", "annual_max_remaining"),
+        _wide_row("Individual Deductible", "individual_deductible"),
+        _wide_row("Individual Deductible Remaining", "individual_deductible_met"),
+        _wide_row("Family Deductible", "family_deductible"),
+        _wide_row("Family Deductible Remaining", "family_deductible_met"),
+        _wide_row("Deductible Applies to: Prev/Basic/Major/Ortho", "deductible_applies_to"),
+        _wide_row("Does Max Apply to Preventative", "preventative_subject_to_annual_max"),
+    )),
+    ("Coverage Percentage & Limitations", (
+        _wide_row("Preventative", "preventative"),
+        _wide_row("Basic", "basic"),
+        _wide_row("Major", "major"),
+        _wide_row("Endo", "endo"),
+        _wide_row("Perio", "perio"),
+        _wide_row("Oral Surgery", "oral_surgery"),
+        _wide_row("Missing Tooth Clause? Y/N Notes", "missing_tooth_clause"),
+        _wide_row("Waiting Periods? Y/N – Which procedures?", "waiting_periods"),
+    )),
+    ("Frequencies, Coverage & Limitations", (
+        {"columns": ("Percentage", "Limitations")},
+        _split_row("Periodic Exams (D0120)", "periodic_exams", "periodic_exams_limitations"),
+        _split_row("Limited Exams (D0140):", "limited_exams", "limited_exams_limitations"),
+        _split_row(
+            "FMX/Pano Frequency (D0210/D0330)",
+            "fmx_pano_frequency", "fmx_pano_frequency_limitations",
+        ),
+        _wide_row("FMX/Pano Shared freq? Yes/No", "fmx_pano_shared_freq"),
+        _split_row("D0220: PAs", "pas_d0220", "pas_d0220_limitations"),
+        _split_row("Bitewings (D0274)", "bitewings_d0274", "bitewings_d0274_limitations"),
+        _split_row("Prophy (D1120 or D1110)", "prophy_coverage", "prophy_limitations"),
+        _split_row("Fluoride (D1206)", "fluoride_d1206", "fluoride_d1206_limitations"),
+        _wide_row("Age Limit on Fluoride?", "age_limit_fluoride"),
+        _split_row("Sealants (D1351)", "sealants_d1351", "sealants_limitations"),
+        _wide_row("Age Limit on Sealants", "age_limit_sealants"),
+        _wide_row("Perm Molars only?", "perm_molars_only"),
+        _GAP_ROW,
+        _split_row(
+            "D2391 Posterior Composite",
+            "posterior_composite_d2391", "posterior_composite_d2391_limitations",
+        ),
+        _wide_row("Fillings Downgrade(D2391)", "downgrades_posterior_composites"),
+        _GAP_ROW,
+        _split_row("D2740 Posterior Crown:", "crown_d2740", "crown_d2740_limitations"),
+        _wide_row("Crowns Downgrade:", "crowns_downgrade"),
+        _split_row("D2950 Build Up", "buildup_d2950", "buildup_d2950_limitations"),
+        _wide_row("Paid at Prep or Seat Date?", "paid_at_prep_or_seat"),
+        _split_row("Endo D3310", "endo_d3310", "endo_d3310_limitations"),
+        _GAP_ROW,
+        _split_row("Perio Maintenance (D4910)", "perio_maint", "perio_maint_limitations"),
+        _wide_row("Frequency of D4910 combined with D1110?", "frequency_d4910_d1110"),
+        _split_row(
+            "Scaling & Root Planning (D4341/D4342)", "srp_d4341", "srp_d4341_limitations"
+        ),
+        _wide_row("How many quads allowed in one day?", "quads_allowed_one_day"),
+        _split_row("D4381 Arestin", "arestin_d4381", "arestin_d4381_limitations"),
+        _split_row("D4355 FMD", "fmd_d4355", "fmd_d4355_limitations"),
+        _GAP_ROW,
+        _split_row("D5110 Denture", "denture_d5110", "denture_d5110_limitations"),
+        _GAP_ROW,
+        _split_row("D6010 Implant", "implant_d6010", "implant_d6010_limitations"),
+        _split_row("D6057 Abutment", "abutment_d6057", "abutment_d6057_limitations"),
+        _split_row(
+            "D6058 Implant Crown", "implant_crown_d6058", "implant_crown_d6058_limitations"
+        ),
+        _split_row(
+            "D7140 Simple Extraction",
+            "simple_extraction_d7140", "simple_extraction_d7140_limitations",
+        ),
+        _split_row(
+            "D7210 Surgical Extraction",
+            "surgical_extraction_d7210", "surgical_extraction_d7210_limitations",
+        ),
+        _split_row("D7953 Bone Graft", "bone_graft_d7953", "bone_graft_d7953_limitations"),
+        _split_row("D9110 Palliative", "palliative_d9110", "palliative_d9110_limitations"),
+        _split_row("D9223 Sedation", "sedation_d9223", "sedation_d9223_limitations"),
+        _split_row("D9230 Nitrous", "nitrous_d9230", "nitrous_d9230_limitations"),
+        _split_row(
+            "D9944 Occlusal Guard/Limitation", "nightguard_d9944", "nightguard_d9944_limitations"
+        ),
+    )),
+    ("Orthodontics", (
+        _split_row("Orthodontics", "orthodontics_coverage"),
+        _wide_row("Age Limits", "ortho_age_limits"),
+        _wide_row("Ortho Lifetime Max", "ortho_lifetime_max"),
+        _wide_row("Ortho LTM Remaining", "ortho_ltm_remaining"),
+        _wide_row("Ortho Deductible", "ortho_deductible"),
+    )),
+    ("History", (
+        _wide_row("Exam", "exam"),
+        _wide_row("Prophy", "prophy"),
+        _wide_row("Bitewings", "bitewings"),
+        _wide_row("Fluoride", "fluoride"),
+        _wide_row("Pano/ FMX", "pano_fmx"),
+    )),
+    ("", (
+        _wide_row("Verified By", "verified_by"),
+        _wide_row("Date Verified", "date_verified"),
+    )),
+)
 
 _FIELD_PATTERNS = {
     "patient_name": [
@@ -11698,25 +11833,59 @@ PAGE_TEMPLATE = """
         }
         h2 { margin-bottom: 8px; }
         .hint { color: #666; margin-bottom: 24px; }
-        .form-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 14px 28px;
-            align-items: start;
+        /* The form is laid out like the output PDF (FORM_LAYOUT). */
+        .pdf-form {
+            width: 100%;
+            max-width: 980px;
+            margin: 0 auto;
+            border-collapse: collapse;
+            table-layout: fixed;
+            font-family: Helvetica, Arial, sans-serif;
+            background: white;
         }
-        .form-section-title {
-            grid-column: 1 / -1;
-            margin: 18px 0 0;
-            padding-top: 8px;
-            border-top: 1px solid #e8eaf6;
-            font-size: 1.05em;
-            color: #3949ab;
+        .pdf-form col.label-col { width: 36%; }
+        .pdf-form col.percent-col { width: 20%; }
+        .pdf-form th, .pdf-form td {
+            border: 1px solid #333;
+            padding: 5px 8px;
+            vertical-align: middle;
         }
-        .form-section-title:first-child {
-            border-top: none;
-            padding-top: 0;
-            margin-top: 0;
+        .pdf-form th.section-bar, .pdf-form th.column-head {
+            background: #60caf3;
+            color: #fff;
+            text-align: center;
+            font-size: 15px;
+            text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
         }
+        .pdf-form th.column-head { font-size: 13px; }
+        .pdf-form td.gap-row { padding: 0; height: 12px; }
+        .pdf-form label { margin: 0; font-size: 14px; font-weight: 400; color: #222; }
+        .pdf-form input[type="text"] {
+            padding: 6px 8px;
+            font-size: 14px;
+            font-family: inherit;
+            border: 1px solid #c4c9d4;
+            border-radius: 4px;
+        }
+        .field-pair { display: flex; gap: 10px; }
+        .field-pair .field { flex: 1 1 0; min-width: 0; }
+        .pdf-form .field label.sub-label { font-size: 11px; color: #555; margin-bottom: 2px; }
+        .req-tag {
+            display: inline-block;
+            margin-top: 3px;
+            padding: 0 6px;
+            border-radius: 3px;
+            font-size: 11px;
+            line-height: 16px;
+            font-weight: 600;
+        }
+        .req-tag.ev { color: #7a5c00; background: #fdf3d3; }
+        .req-tag.bv { display: none; }
+        .req-tag.none { color: #5f6673; background: none; padding: 0; font-weight: 400; }
+        .req-tag.ev.missing { color: #fff; background: #8a6a00; }
+        .req-legend { max-width: 980px; margin: 0 auto 10px; font-size: 13px; color: #444; }
+        .req-legend .req-tag { margin: 0 4px 0 0; }
+        .req-legend > span { margin-right: 18px; white-space: nowrap; }
         .form-group { margin-bottom: 0; }
         label { display: block; font-weight: 600; margin-bottom: 6px; font-size: 0.92em; }
         input[type="text"], input[type="date"], input[type="file"], select {
@@ -11738,14 +11907,6 @@ PAGE_TEMPLATE = """
             border: 2px solid #b8860b;
             box-shadow: 0 0 0 1px #b8860b;
         }
-        .field-error {
-            margin: 6px 0 0;
-            color: #b71c1c;
-            font-size: 0.85em;
-        }
-        .field-error.ev-question {
-            color: #8a6a00;
-        }
         .payer-mismatch {
             margin: 6px 0 0;
             color: #b71c1c;
@@ -11755,13 +11916,16 @@ PAGE_TEMPLATE = """
             position: relative;
             display: flex;
             align-items: center;
-            border: 2px solid #ddd;
-            border-radius: 8px;
+            border: 1px solid #c4c9d4;
+            border-radius: 4px;
             background: white;
         }
         .date-field:focus-within { border-color: #667eea; }
-        .date-field input[type="text"] {
+        .date-field:has(input[readonly]) { background: #f4f5f9; }
+        .upload-box .form-group + .form-group { margin-top: 12px; }
+        .pdf-form .date-field input[type="text"] {
             flex: 1;
+            min-width: 0;
             width: auto;
             border: none;
             background: transparent;
@@ -11778,58 +11942,18 @@ PAGE_TEMPLATE = """
         .date-field input[type="date"]::-webkit-inner-spin-button {
             display: none;
         }
-        .form-footer {
-            grid-column: 1 / -1;
-            margin-top: 8px;
+        .action-bar {
+            position: sticky;
+            bottom: 0;
+            z-index: 10;
+            max-width: 980px;
+            margin: 16px auto 0;
+            padding: 12px 0;
+            background: white;
+            border-top: 1px solid #d5d9e2;
         }
-        .requirement-block {
-            grid-column: 1 / -1;
-            padding: 16px 16px 8px;
-            border-radius: 12px;
-        }
-        .requirement-block.ev-block {
-            border: 1px solid #e6d3a1;
-            background: #fffdf6;
-        }
-        .requirement-block.bv-block {
-            margin-top: 18px;
-            border: 1px solid #f3c1c1;
-            background: #fffafa;
-        }
-        .requirement-heading {
-            margin: 0 0 4px;
-            font-size: 1.2em;
-        }
-        .ev-block .requirement-heading { color: #8a6a00; }
-        .bv-block .requirement-heading { color: #b71c1c; }
-        .requirement-note {
-            margin: 0 0 12px;
-            color: #666;
-            font-size: 0.92em;
-        }
-        .plan-note-fields {
-            grid-column: 1 / -1;
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 14px 28px;
-            margin-top: 8px;
-        }
-        .plan-note-fields:empty { display: none; }
-        .plan-note-fields .form-section-title {
-            border-top: none;
-            margin-top: 0;
-            padding-top: 12px;
-        }
-        .plan-note-fields .section-note {
-            grid-column: 1 / -1;
-            margin: 4px 0 2px;
-            color: #666;
-            font-size: 0.92em;
-        }
-        .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
-        @media (max-width: 980px) {
-            .form-grid, .plan-note-fields { grid-template-columns: 1fr; }
-        }
+        .action-bar .status { max-height: 84px; overflow-y: auto; }
+        .actions { display: flex; gap: 10px; flex-wrap: wrap; }
         button {
             background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
             color: white;
@@ -11853,7 +11977,8 @@ PAGE_TEMPLATE = """
         .form-toolbar {
             display: flex;
             justify-content: flex-end;
-            margin: 0 0 16px;
+            max-width: 980px;
+            margin: 0 auto 10px;
         }
         #edit-filled-btn { padding: 10px 18px; font-size: 14px; }
         .status {
@@ -11879,7 +12004,8 @@ PAGE_TEMPLATE = """
             border: 2px dashed #c5cae9;
             border-radius: 10px;
             padding: 16px;
-            margin: 20px 0 12px;
+            max-width: 980px;
+            margin: 0 auto 16px;
             background: #f8f9ff;
         }
         .modal-overlay {
@@ -11970,12 +12096,24 @@ PAGE_TEMPLATE = """
     {% set current = values.get(key, '') %}
     {% if key in date_fields %}
     <div class="date-field">
-        <input type="text" id="{{ key }}" name="{{ key }}" placeholder="MM/DD/YYYY" maxlength="10" inputmode="numeric" value="{{ current }}" autocomplete="off"{% if current %} readonly{% endif %}{% if key in ev_field_keys %} data-ev-field="1"{% endif %}>
+        <input type="text" id="{{ key }}" name="{{ key }}" placeholder="MM/DD/YYYY" maxlength="10" inputmode="numeric" value="{{ current }}" autocomplete="off"{% if current %} readonly{% endif %}{% if key in ev_field_keys %} data-ev-field="1"{% elif key in optional_field_keys %} data-optional="1"{% endif %} title="{{ field_labels.get(key, key) }}">
         <input type="date" id="{{ key }}_picker" aria-label="Choose date" value="{{ date_input_value(current) }}"{% if current %} disabled{% endif %}>
     </div>
     {% else %}
-    <input type="text" id="{{ key }}" name="{{ key }}" placeholder="{{ placeholders.get(key, '') }}" value="{{ current }}"{% if current %} readonly{% endif %}{% if key in ev_field_keys %} data-ev-field="1"{% endif %}>
+    <input type="text" id="{{ key }}" name="{{ key }}" placeholder="{{ placeholders.get(key, '') }}" value="{{ current }}"{% if current %} readonly{% endif %}{% if key in ev_field_keys %} data-ev-field="1"{% elif key in optional_field_keys %} data-optional="1"{% endif %} title="{{ field_labels.get(key, key) }}">
     {% endif %}
+    {% endmacro %}
+    {% macro field_cell(key, sub_label='') %}
+    <div class="field">
+        {% if sub_label %}<label class="sub-label" for="{{ key }}">{{ sub_label }}</label>{% endif %}
+        {{ field_input(key) }}
+        {% if key in ev_field_keys %}<span class="req-tag ev" data-for="{{ key }}">EV required</span>
+        {% elif key in optional_field_keys %}<span class="req-tag none" data-for="{{ key }}">Not required</span>
+        {% else %}<span class="req-tag bv" data-for="{{ key }}"></span>{% endif %}
+        {% if key == 'pms_payer' %}
+        <p id="pms-payer-pdf-note" class="payer-mismatch" hidden></p>
+        {% endif %}
+    </div>
     {% endmacro %}
     <div class="sidebar">
         <div class="sidebar-header">
@@ -11989,86 +12127,76 @@ PAGE_TEMPLATE = """
     <div class="main-content">
         <div class="section">
             <h2>Imagen Row Form</h2>
-            <p class="hint">Values from the allocation Link fill in automatically. Select the PDF source before uploading a file. A text field is added only when an output-PDF row says “Other - See plan notes” and that note is not already in the PDF. Preview fills the other matching fields and opens the PDF.</p>
+            <p class="hint">This form follows the output PDF row by row. Values from the allocation Link fill in automatically. Select the PDF source, upload the PDF, then complete the fields that are still empty.</p>
             <form id="imagen-row-form">
+                <div class="upload-box">
+                    <div class="form-group">
+                        <label for="pdf_source">PDF source</label>
+                        <select id="pdf_source" name="pdf_source">
+                            <option value="">Select PDF source</option>
+                            {% for value, label in pdf_sources %}
+                            <option value="{{ value }}">{{ label }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label for="pdf">Upload PDF</label>
+                        <input type="file" id="pdf" name="pdf" accept="application/pdf,.pdf" disabled>
+                        <p id="pdf-network-warning" class="pdf-network-warning" role="alert" hidden>
+                            Fill Provider Network Status with In or Out to upload the PDF.
+                        </p>
+                        <p id="pdf-patient-note" class="pdf-network-warning" role="alert" hidden></p>
+                    </div>
+                </div>
                 <div class="form-toolbar">
                     <button type="button" class="secondary" id="edit-filled-btn">Edit filled fields</button>
                 </div>
-                {% for key, label in pdf_only_fields %}
-                <input type="hidden" id="{{ key }}" name="{{ key }}" value="{{ values.get(key, '') }}">
-                {% endfor %}
+                <div class="req-legend">
+                    <span><span class="req-tag ev">EV required</span>needed for both forms</span>
+                    <span>No label: needed for the BV form only</span>
+                    <span><span class="req-tag none">Not required</span>can stay empty</span>
+                </div>
                 <input type="hidden" id="bone_graft_d7953_source" name="bone_graft_d7953_source" value="{{ values.get('bone_graft_d7953_source', '') }}">
-                <div class="form-grid">
-                    <section class="requirement-block ev-block">
-                        <h3 class="requirement-heading">EV Required</h3>
-                        <p class="requirement-note">Required for Process EV Form and Process BV form.</p>
-                        <div class="form-grid">
-                            {% for section_title, section_fields in ev_sections %}
-                            {% if section_title %}
-                            <h3 class="form-section-title">{{ section_title }}</h3>
-                            {% endif %}
-                            {% for key, label in section_fields %}
-                            <div class="form-group">
-                                <label for="{{ key }}">{{ label }}</label>
-                                {{ field_input(key) }}
-                                {% if key == 'pms_payer' %}
-                                <p id="pms-payer-pdf-note" class="payer-mismatch" hidden></p>
-                                {% endif %}
-                            </div>
-                            {% endfor %}
-                            {% endfor %}
-                            <div id="ev-plan-note-fields" class="plan-note-fields"></div>
-                        </div>
-                    </section>
-                    <section class="requirement-block bv-block">
-                        <h3 class="requirement-heading">BV Required</h3>
-                        <p class="requirement-note">Required for Process BV form.</p>
-                        <div class="form-grid">
-                            {% for section_title, section_fields in bv_sections %}
-                            {% if section_title %}
-                            <h3 class="form-section-title">{{ section_title }}</h3>
-                            {% endif %}
-                            {% for key, label in section_fields %}
-                            <div class="form-group">
-                                <label for="{{ key }}">{{ label }}</label>
-                                {{ field_input(key) }}
-                            </div>
-                            {% endfor %}
-                            {% endfor %}
-                            <div id="bv-plan-note-fields" class="plan-note-fields"></div>
-                        </div>
-                    </section>
-                    <input type="hidden" id="plan_note_manifest" name="plan_note_manifest" value="[]">
-                    <input type="hidden" id="manual_fields" name="manual_fields" value="[]">
-                    <input type="hidden" id="pms_payer_link" name="pms_payer_link" value="{{ values.get('pms_payer', '') }}">
-                    <div class="form-footer">
-                        <div class="upload-box">
-                            <div class="form-group">
-                                <label for="pdf_source">PDF source</label>
-                                <select id="pdf_source" name="pdf_source">
-                                    <option value="">Select PDF source</option>
-                                    {% for value, label in pdf_sources %}
-                                    <option value="{{ value }}">{{ label }}</option>
-                                    {% endfor %}
-                                </select>
-                            </div>
-                            <div class="form-group" style="margin-bottom: 0;">
-                                <label for="pdf">Upload PDF</label>
-                                <input type="file" id="pdf" name="pdf" accept="application/pdf,.pdf" disabled>
-                                <p id="pdf-network-warning" class="pdf-network-warning" role="alert" hidden>
-                                    Fill Provider Network Status with In or Out to upload the PDF.
-                                </p>
-                                <p id="pdf-patient-note" class="pdf-network-warning" role="alert" hidden></p>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="form-footer">
-                        <div id="status" class="status" role="status"></div>
-                        <div class="actions">
-                            <button type="button" class="secondary" id="preview-btn">Preview</button>
-                            <button type="submit" id="process-btn" disabled>Process BV form</button>
-                            <button type="button" id="process-ev-btn" disabled>Process EV Form</button>
-                        </div>
+                <input type="hidden" id="plan_note_manifest" name="plan_note_manifest" value="[]">
+                <input type="hidden" id="manual_fields" name="manual_fields" value="[]">
+                <input type="hidden" id="pms_payer_link" name="pms_payer_link" value="{{ values.get('pms_payer', '') }}">
+                <table class="pdf-form">
+                    <colgroup><col class="label-col"><col class="percent-col"><col></colgroup>
+                    {% for section_title, rows in form_layout %}
+                    <tbody>
+                        <tr><th class="section-bar" colspan="3">{{ section_title or '\u00a0' }}</th></tr>
+                        {% for row in rows %}
+                        {% if row.gap %}
+                        <tr><td class="gap-row" colspan="3"></td></tr>
+                        {% elif row.columns %}
+                        <tr>
+                            <th class="column-head"></th>
+                            {% for name in row.columns %}<th class="column-head">{{ name }}</th>{% endfor %}
+                        </tr>
+                        {% elif row.fields %}
+                        <tr>
+                            <td><label class="row-label" for="{{ row.fields[0][0] }}">{{ row.label }}</label></td>
+                            <td colspan="2"><div class="field-pair">
+                                {% for key, sub_label in row.fields %}{{ field_cell(key, sub_label) }}{% endfor %}
+                            </div></td>
+                        </tr>
+                        {% else %}
+                        <tr>
+                            <td><label class="row-label" for="{{ row.percentage }}">{{ row.label }}</label></td>
+                            <td>{{ field_cell(row.percentage) }}</td>
+                            <td>{% if row.limitations %}{{ field_cell(row.limitations) }}{% endif %}</td>
+                        </tr>
+                        {% endif %}
+                        {% endfor %}
+                    </tbody>
+                    {% endfor %}
+                </table>
+                <div class="action-bar">
+                    <div id="status" class="status" role="status"></div>
+                    <div class="actions">
+                        <button type="button" class="secondary" id="preview-btn">Preview</button>
+                        <button type="submit" id="process-btn" disabled>Process BV form</button>
+                        <button type="button" id="process-ev-btn" disabled>Process EV Form</button>
                     </div>
                 </div>
             </form>
@@ -12189,6 +12317,9 @@ PAGE_TEMPLATE = """
         const mappedSourceEvKeys = {{ mapped_source_ev_field_keys | tojson }};
 
         function fieldIsRequired(input, scope) {
+            // Percentage / Limitations: only needed when the PDF says
+            // "Other - See plan notes" for that row.
+            if (input && input.dataset.optional && !input.dataset.planNote) return false;
             const source = document.getElementById('pdf_source');
             const sourceValue = source ? source.value : '';
             if (
@@ -12235,47 +12366,49 @@ PAGE_TEMPLATE = """
 
         let fieldValidationOn = false;
 
+        // 'ev' (needed for the EV and BV forms), 'bv' (BV only) or 'none'.
+        function requirementOf(input) {
+            if (input.hasAttribute('data-ev-field') && fieldIsRequired(input, 'ev')) return 'ev';
+            return fieldIsRequired(input, 'bv') ? 'bv' : 'none';
+        }
+
+        const REQUIREMENT_TEXT = {
+            ev: 'EV required', bv: '', none: 'Not required'
+        };
+
+        // Which fields are required depends on the PDF source and plan notes.
+        function updateRequirementTags() {
+            form.querySelectorAll('.req-tag[data-for]').forEach(function (tag) {
+                const input = document.getElementById(tag.dataset.for);
+                const need = requirementOf(input);
+                tag.textContent = REQUIREMENT_TEXT[need];
+                ['ev', 'bv', 'none'].forEach(function (name) {
+                    tag.classList.toggle(name, name === need);
+                });
+            });
+        }
+
         function showFieldValidation(scope) {
             const active = scope || validationScope || 'bv';
             let firstInvalid = null;
-            form.querySelectorAll('input[type="text"]').forEach(function (input) {
-                const evField = input.hasAttribute('data-ev-field');
-                const inScope = active !== 'ev' || evField;
-                const empty = fieldIsRequired(input, active) && inScope && String(input.value || '').trim() === '';
-                const group = input.closest('.form-group');
-                const dateWrap = input.closest('.date-field');
-                input.classList.toggle('field-invalid', empty && !dateWrap && !evField);
-                input.classList.toggle('field-invalid-ev', empty && !dateWrap && evField);
-                if (dateWrap) {
-                    dateWrap.classList.toggle('field-invalid', empty && !evField);
-                    dateWrap.classList.toggle('field-invalid-ev', empty && evField);
-                }
-                if (!group) return;
-                let message = group.querySelector('.field-error');
-                if (!empty) {
-                    if (message) message.remove();
-                    return;
-                }
-                if (!message) {
-                    message = document.createElement('p');
-                    message.className = 'field-error';
-                    group.appendChild(message);
-                }
-                message.classList.toggle('ev-question', evField);
-                message.textContent = evField ? 'This is EV Question' : 'This is BV Question';
-                if (!firstInvalid) firstInvalid = group;
+            form.querySelectorAll('.req-tag[data-for]').forEach(function (tag) {
+                const input = document.getElementById(tag.dataset.for);
+                const need = requirementOf(input);
+                const empty = (need === 'ev' || (need === 'bv' && active !== 'ev')) &&
+                    String(input.value || '').trim() === '';
+                const box = input.closest('.date-field') || input;
+                box.classList.toggle('field-invalid', empty && need === 'bv');
+                box.classList.toggle('field-invalid-ev', empty && need === 'ev');
+                tag.classList.toggle('missing', empty);
+                if (empty && !firstInvalid) firstInvalid = input.closest('tr');
             });
             return firstInvalid;
         }
 
         function clearFieldValidation() {
             fieldValidationOn = false;
-            form.querySelectorAll('.field-error').forEach(function (message) {
-                message.remove();
-            });
-            form.querySelectorAll('.field-invalid, .field-invalid-ev').forEach(function (input) {
-                input.classList.remove('field-invalid');
-                input.classList.remove('field-invalid-ev');
+            form.querySelectorAll('.field-invalid, .field-invalid-ev, .missing').forEach(function (item) {
+                item.classList.remove('field-invalid', 'field-invalid-ev', 'missing');
             });
         }
 
@@ -12566,7 +12699,7 @@ PAGE_TEMPLATE = """
                 const notes = filled.planNotes || [];
                 if (notes.length) {
                     showStatus(
-                        'Enter plan notes for ' + notes.length + ' categories. Other frequency text stays as written.',
+                        'Enter plan notes in the ' + notes.length + ' highlighted rows. Other frequency text stays as written.',
                         'success'
                     );
                 } else if (filled.updated.length) {
@@ -12583,7 +12716,7 @@ PAGE_TEMPLATE = """
                     fieldValidationOn = true;
                     const firstInvalid = showFieldValidation();
                     if (firstInvalid) {
-                        firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     }
                 }
             }
@@ -12629,6 +12762,7 @@ PAGE_TEMPLATE = """
         document.getElementById('pdf_source').addEventListener('change', function () {
             clearPdfFilledFields();
             applySourcePayer(this.value);
+            updateRequirementTags();
             updatePdfUploadAllowed();
             const status = document.getElementById('provider_network_status');
             if (status && sourceNeedsNetwork() && !currentNetwork()) {
@@ -12695,71 +12829,26 @@ PAGE_TEMPLATE = """
             }
         });
 
+        // Rows whose limitation is only in the plan notes: their field becomes
+        // required and asks for the note.
         function renderPlanNoteFields(notes) {
-            const evHost = document.getElementById('ev-plan-note-fields');
-            const bvHost = document.getElementById('bv-plan-note-fields');
-            const manifest = document.getElementById('plan_note_manifest');
-            const kept = {};
-            [evHost, bvHost].forEach(function (host) {
-                if (!host) return;
-                host.querySelectorAll('input[type="text"]').forEach(function (input) {
-                    kept[input.name] = input.value;
-                });
-                host.innerHTML = '';
-            });
             const list = Array.isArray(notes) ? notes : [];
-            if (!list.length) {
-                manifest.value = '[]';
-                updateProcessButton();
-                return;
-            }
-            function fillHost(host, items, titleText) {
-                if (!host || !items.length) return;
-                const title = document.createElement('h3');
-                title.className = 'form-section-title';
-                title.textContent = titleText;
-                host.appendChild(title);
-                const note = document.createElement('p');
-                note.className = 'section-note';
-                note.textContent = 'Type the limitation for each row.';
-                host.appendChild(note);
-                items.forEach(function (item) {
-                    const hidden = document.getElementById(item.field);
-                    if (hidden && hidden.type === 'hidden') hidden.remove();
-                    const group = document.createElement('div');
-                    group.className = 'form-group';
-                    const label = document.createElement('label');
-                    label.htmlFor = item.field;
-                    label.textContent = item.label;
-                    const input = document.createElement('input');
-                    input.type = 'text';
-                    input.id = item.field;
-                    input.name = item.field;
-                    input.placeholder = 'Enter plan notes';
-                    input.value = kept[item.field] || '';
-                    if (EV_PLAN_NOTE_FIELDS.indexOf(item.field) !== -1) {
-                        input.setAttribute('data-ev-field', '1');
-                    }
-                    group.appendChild(label);
-                    group.appendChild(input);
-                    host.appendChild(group);
-                });
-            }
-            fillHost(
-                evHost,
-                list.filter(function (item) {
-                    return EV_PLAN_NOTE_FIELDS.indexOf(item.field) !== -1;
-                }),
-                'Plan notes'
-            );
-            fillHost(
-                bvHost,
-                list.filter(function (item) {
-                    return EV_PLAN_NOTE_FIELDS.indexOf(item.field) === -1;
-                }),
-                'Plan notes'
-            );
-            manifest.value = JSON.stringify(list);
+            form.querySelectorAll('input[data-plan-note]').forEach(function (input) {
+                delete input.dataset.planNote;
+                input.removeAttribute('data-ev-field');
+                input.placeholder = '';
+            });
+            list.forEach(function (item) {
+                const input = document.getElementById(item.field);
+                if (!input) return;
+                input.dataset.planNote = '1';
+                input.placeholder = 'Enter plan notes';
+                if (EV_PLAN_NOTE_FIELDS.indexOf(item.field) !== -1) {
+                    input.setAttribute('data-ev-field', '1');
+                }
+            });
+            document.getElementById('plan_note_manifest').value = JSON.stringify(list);
+            updateRequirementTags();
             updateProcessButton();
         }
 
@@ -12794,12 +12883,12 @@ PAGE_TEMPLATE = """
             updateProcessButton();
             const firstInvalid = showFieldValidation(validationScope);
             if (firstInvalid) {
-                firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }
             showStatus(
                 validationScope === 'ev'
-                    ? 'Fill every field on the EV form before processing.'
-                    : 'Fill every text field before processing.',
+                    ? 'Fill every field marked "EV required" before processing.'
+                    : 'Fill every highlighted field before processing.',
                 'error'
             );
         }
@@ -12873,10 +12962,10 @@ def render_page(values, error=""):
 
     return render_template_string(
         PAGE_TEMPLATE,
-        ev_sections=EV_FIELD_SECTIONS,
-        bv_sections=BV_FIELD_SECTIONS,
+        form_layout=FORM_LAYOUT,
+        field_labels=dict(_FILL_FIELDS),
         pdf_sources=PDF_SOURCE_CHOICES,
-        pdf_only_fields=PDF_ONLY_FIELDS,
+        optional_field_keys=PDF_ONLY_FIELD_KEYS,
         date_fields=DATE_FIELD_KEYS,
         ev_field_keys=EV_FORM_FIELD_KEYS,
         dd_ins_ev_field_keys=list(DD_INS_EV_FORM_FIELD_KEYS),

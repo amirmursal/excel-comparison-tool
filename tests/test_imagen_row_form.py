@@ -1,5 +1,6 @@
 import datetime
 import io
+import re
 import tempfile
 import os
 import sys
@@ -6362,15 +6363,6 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertIn('id="location"', html)
         self.assertIn("67890", html)
         self.assertIn("(PMS) Patient ID", html)
-        self.assertLess(html.index("EV Required"), html.index("BV Required"))
-        self.assertLess(html.index("Age Limit on Fluoride?"), html.index("BV Required"))
-        self.assertLess(html.index(">Age Limits<"), html.index("Ortho Lifetime Max"))
-        self.assertLess(html.index("Ortho Lifetime Max"), html.index("BV Required"))
-        self.assertLess(html.index("Ortho LTM Remaining"), html.index("Verified By"))
-        self.assertLess(html.index("Verified By"), html.index("BV Required"))
-        self.assertLess(html.index("BV Required"), html.index("Perm Molars only?"))
-        self.assertIn('id="ev-plan-note-fields"', html)
-        self.assertIn('id="bv-plan-note-fields"', html)
         self.assertIn('id="pdf_source"', html)
         self.assertIn("Other (Denticon)", html)
         self.assertIn(">MetLife<", html)
@@ -6378,7 +6370,7 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         for _title, section_fields in imagen_row_form.OPTIONAL_FIELD_SECTIONS:
             for _key, label in section_fields:
                 self.assertIn(label, html)
-        self.assertIn("form-grid", html)
+        self.assertIn('class="pdf-form"', html)
         self.assertIn('type="date"', html)
         self.assertIn('placeholder="MM/DD/YYYY"', html)
         self.assertIn('id="date_verified"', html)
@@ -6408,22 +6400,41 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         self.assertNotRegex(html, r'id="deductible_applies_to"[^>]*data-ev-field')
         self.assertNotRegex(html, r'id="missing_tooth_clause"[^>]*data-ev-field')
         self.assertNotRegex(html, r'id="fmx_pano_shared_freq"[^>]*data-ev-field')
-        bv_html = html.split('requirement-heading">BV Required', 1)[1]
-        for field_id in (
-            "coordination_of_benefits",
-            "deductible_applies_to",
-            "missing_tooth_clause",
-            "fmx_pano_shared_freq",
-        ):
-            self.assertIn('id="%s"' % field_id, bv_html)
-            self.assertNotIn('id="%s"' % field_id, html.split("BV Required", 1)[0])
         self.assertIn("border: 2px solid #d32f2f", html)
         self.assertIn("border: 2px solid #b8860b", html)
         self.assertIn('id="preview-loader"', html)
         self.assertIn('Filling details…', html)
-        self.assertIn('This is EV Question', html)
-        self.assertIn('This is BV Question', html)
         self.assertNotIn('Please fill this field.', html)
+
+    def test_form_rows_match_the_bv_pdf(self):
+        import pdfplumber
+
+        with pdfplumber.open(io.BytesIO(imagen_row_form.build_output_pdf_bytes({}))) as pdf:
+            printed = [
+                " ".join(str(row[0] or "").split())
+                for page in pdf.pages
+                for table in page.extract_tables()
+                for row in table
+            ]
+        on_form = []
+        for title, rows in imagen_row_form.FORM_LAYOUT:
+            on_form.append(title)
+            on_form.extend(row.get("label", "") for row in rows)
+        self.assertEqual(on_form, printed)
+
+    def test_every_field_is_on_the_form_once_with_its_requirement(self):
+        html = self.client.get("/imagen-row").get_data(as_text=True)
+        for key in imagen_row_form.ALL_FORM_FIELD_KEYS:
+            self.assertEqual(len(re.findall(r'<input[^>]* id="%s"' % key, html)), 1, key)
+            tag = re.search(r'<span class="req-tag (\w+)" data-for="%s">([^<]*)<' % key, html)
+            self.assertIsNotNone(tag, key)
+            if key in imagen_row_form.EV_FORM_FIELD_KEYS:
+                expected = ("ev", "EV required")
+            elif key in imagen_row_form.PDF_ONLY_FIELD_KEYS:
+                expected = ("none", "Not required")
+            else:
+                expected = ("bv", "")
+            self.assertEqual(tag.groups(), expected, key)
 
     def test_process_rejects_missing_fields(self):
         response = self.client.post(
