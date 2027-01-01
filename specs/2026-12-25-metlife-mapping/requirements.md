@@ -27,7 +27,7 @@ filled BV and EV output PDFs.
 | R3 | A category that is not printed uses a code: D1110, D2140, D5110, D3310, D4341, D7140 | Reader code |
 | R4 | Plan answers come from Plan Provisions | Reader code |
 | R5 | A code that is not printed stays empty | Reader code |
-| R6 | "No deductible for this plan type" gives `$0.00`; "Orthodontics is not covered" gives `Not Covered` | Plan wording |
+| R6 | "No deductible for this plan type" gives `$0.00`; "Orthodontics is not covered" gives `Not Covered` in F86-F90 | Plan wording |
 
 ## Special fields
 

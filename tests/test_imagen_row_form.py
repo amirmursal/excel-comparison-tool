@@ -8867,7 +8867,8 @@ class MetLifePlanWithoutValuesTest(unittest.TestCase):
             "family_deductible_met",
         ):
             self.assertEqual(found[key], "$0.00")
-        for key in ("ortho_lifetime_max", "ortho_ltm_remaining", "ortho_age_limits"):
+        for key in ("orthodontics_coverage", "ortho_age_limits", "ortho_lifetime_max",
+                    "ortho_ltm_remaining", "ortho_deductible"):
             self.assertEqual(found[key], "Not Covered")
         self.assertEqual(found["annual_max_amount"], "$1500.00")
 
@@ -8878,6 +8879,14 @@ class MetLifePlanWithoutValuesTest(unittest.TestCase):
         )
         self.assertEqual(found["individual_deductible"], "$50.00")
         self.assertEqual(found["ortho_lifetime_max"], "$1000.00")
+
+    def test_ortho_from_the_ada_code_row(self):
+        row = imagen_row_form._metlife_ada_ortho_row
+        self.assertEqual(row("ORTHO -\nD8080 No Limitations 0-26 NO 50% 50%\n"), ("50%", "No"))
+        self.assertEqual(row("D8080 ORTHO - 0-99 YES 60% 40%"), ("60%", "Yes"))
+        self.assertEqual(row("D8080 No Limitations 0-19 NO $0.00 50% 50%"), ("50%", "No"))
+        self.assertEqual(row("D8080 *NOT COVERED 0.00\nD9110 No Limitations 0-99 NO 80% 20%"), ("", ""))
+        self.assertEqual(row("Procedure Code(s) D8080, D8090"), ("", ""))
 
     def test_plan_with_deductible_and_ortho_is_left_alone(self):
         found = {}

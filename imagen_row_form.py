@@ -3242,6 +3242,23 @@ def _metlife_orthodontics(page_word_lists, network=METLIFE_NETWORK_IN):
     return _metlife_covered_service_percent(page_word_lists, "orthodontics", network)
 
 
+def _metlife_ada_ortho_row(text):
+    """(Benefit Level, Deductible) of the D8080 row in the ADA code search:
+
+        D8080 No Limitations 0-26 NO 50% 50%
+
+    gives ("50%", "No"); some prints have a fee before the percentage. ("", "") when the row is missing or not covered.
+    Used when a print has no Covered Services table, or a page break splits
+    its Orthodontics row.
+    """
+    row = re.search(
+        r"^D8080\b.*?\b(YES|NO)\s+(?:\$[\d,.]+\s+)?(\d{1,3}%)",
+        str(text or ""),
+        re.IGNORECASE | re.MULTILINE,
+    )
+    return (row.group(2), row.group(1).capitalize()) if row else ("", "")
+
+
 def _metlife_ortho_deductible(page_word_lists, network=METLIFE_NETWORK_IN):
     """Deductible Applies value for the Orthodontics category.
 
@@ -4452,8 +4469,8 @@ def _metlife_fill_plan_without(text, found):
     """Fill fields a plan has no value for, from the plan's own wording.
 
     "There is no deductible for this plan type" sets the four deductible
-    amounts to $0.00. "Orthodontics is not covered under this plan" sets Ortho
-    Lifetime Max, Ortho LTM Remaining and ortho Age Limits to Not Covered.
+    amounts to $0.00. "Orthodontics is not covered under this plan" sets all
+    five ortho fields to Not Covered.
     Values already read from the PDF are kept.
     """
     if _METLIFE_NO_DEDUCTIBLE_RE.search(text or ""):
@@ -4465,7 +4482,13 @@ def _metlife_fill_plan_without(text, found):
         ):
             found.setdefault(key, METLIFE_NO_DEDUCTIBLE_VALUE)
     if _METLIFE_ORTHO_NOT_COVERED_RE.search(text or ""):
-        for key in ("ortho_lifetime_max", "ortho_ltm_remaining", "ortho_age_limits"):
+        for key in (
+            "orthodontics_coverage",
+            "ortho_age_limits",
+            "ortho_lifetime_max",
+            "ortho_ltm_remaining",
+            "ortho_deductible",
+        ):
             found.setdefault(key, METLIFE_ORTHO_NOT_COVERED_VALUE)
 
 
@@ -10607,10 +10630,13 @@ def extract_metlife_fields_from_pdf_bytes(pdf_bytes):
         )
         if value:
             found[key] = value
-    orthodontics = _metlife_orthodontics(page_word_lists, network)
+    ada_ortho, ada_ortho_deductible = _metlife_ada_ortho_row(text)
+    orthodontics = _metlife_orthodontics(page_word_lists, network) or ada_ortho
     if orthodontics:
         found["orthodontics_coverage"] = orthodontics
-    ortho_deductible = _metlife_ortho_deductible(page_word_lists, network)
+    ortho_deductible = (
+        _metlife_ortho_deductible(page_word_lists, network) or ada_ortho_deductible
+    )
     if ortho_deductible:
         found["ortho_deductible"] = ortho_deductible
     ortho_age = _metlife_ortho_age_limits(page_word_lists)
