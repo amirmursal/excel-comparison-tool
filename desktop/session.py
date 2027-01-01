@@ -11,15 +11,16 @@ import os
 import threading
 
 import imagen_batch as engine
+from desktop.editions import IMAGEN
 from desktop.missing_excel import in_dropbox, write_missing_excel
 from imagen_batch import BatchError
 
 UNREAD = (engine.MATCHED, engine.MISSING_PDF, engine.NEEDS_CHOICE)
 
 
-def app_folder():
+def app_folder(edition=IMAGEN):
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/Library/Application Support")
-    return os.path.join(base, "ImagenBatch")
+    return os.path.join(base, edition.key)
 
 
 def _read_json(path):

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The desktop app on this Mac, without a build.
-#   ./desktop.sh           open the app from the source code
+#   ./desktop.sh           open Imagen Batch from the source code
+#   ./desktop.sh nh        open NH Dental from the source code
 #   ./desktop.sh check     run everything before a Windows build
 #   ./desktop.sh accept    save the current sample results as correct
 set -euo pipefail
@@ -19,6 +20,7 @@ fi
 command -v tesseract >/dev/null || { echo "Install Tesseract first: brew install tesseract" >&2; exit 1; }
 case "${1:-}" in
   "") exec "$ENV/bin/python" desktop/app.py ;;
+  nh) exec "$ENV/bin/python" desktop/nh_app.py ;;
   check | accept) exec "$ENV/bin/python" tools/check_desktop.py "$1" ;;
-  *) sed -n '2,5p' "$0"; exit 1 ;;
+  *) sed -n '2,6p' "$0"; exit 1 ;;
 esac

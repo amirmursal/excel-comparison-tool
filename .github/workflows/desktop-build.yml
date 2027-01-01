@@ -1,6 +1,7 @@
-# Builds the Windows installer of the desktop app. The web app does not use this.
+# Builds the Windows installers of the two desktop apps, Imagen Batch and NH
+# Dental. The web app does not use this.
 # Runs on every push to main, except pushes that only change docs or specs.
-# To start it by hand: Actions > Desktop build > Run workflow. The installer is
+# To start it by hand: Actions > Desktop build > Run workflow. The installers are
 # under "Artifacts" of the finished run.
 name: Desktop build
 
@@ -53,41 +54,59 @@ jobs:
           PYTHONUTF8: "1"
         run: python -m unittest discover -s tests
 
-      - name: Build the app
-        run: pyinstaller --noconfirm desktop/ImagenBatch.spec
+      - name: Build the apps
+        run: pyinstaller --noconfirm desktop/desktop.spec
 
-      - name: Build the installer
+      - name: Build the installers
         run: |
-          $version = (Get-Content desktop/VERSION).Trim()
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" desktop\installer.iss
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $versions = @{ ImagenBatch = "desktop/VERSION"; NHDental = "desktop/VERSION-NH" }
+          foreach ($key in $versions.Keys) {
+            $version = (Get-Content $versions[$key]).Trim()
+            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$version" "/DAppKey=$key" desktop\installer.iss
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
 
-      # The installed app must work with its own Tesseract, so the build
-      # machine's copy is hidden first.
-      - name: Install it and check the installed app
-        timeout-minutes: 10
+      # The installed apps must work with their own Tesseract, so the build
+      # machine's copy is hidden first. Both windows stay open until the end:
+      # the two apps must work side by side.
+      - name: Install them and check the installed apps
+        timeout-minutes: 15
         run: |
           Rename-Item $env:TESSERACT_DIR "Tesseract-hidden"
-          $setup = (Get-Item dist\ImagenBatch-Setup-*.exe).FullName
-          $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru
-          if ($p.ExitCode) { throw "Installer ended with $($p.ExitCode)" }
-          $app = "$env:LOCALAPPDATA\Programs\ImagenBatch\ImagenBatch.exe"
-          $report = "$env:RUNNER_TEMP\self-test.json"
-          $p = Start-Process $app "--self-test `"$report`"" -Wait -PassThru
-          if (Test-Path $report) { Get-Content $report }
-          if ($p.ExitCode) { throw "Self-test ended with $($p.ExitCode)" }
-          # The window itself must open and stay open.
-          $p = Start-Process $app -PassThru
+          $titles = [ordered]@{ ImagenBatch = "Imagen Batch"; NHDental = "NH Dental" }
+          $open = @{}
+          foreach ($key in $titles.Keys) {
+            $setup = (Get-Item "dist\$key-Setup-*.exe").FullName
+            $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru
+            if ($p.ExitCode) { throw "$key installer ended with $($p.ExitCode)" }
+            $app = "$env:LOCALAPPDATA\Programs\$key\$key.exe"
+            $report = "$env:RUNNER_TEMP\self-test-$key.json"
+            $p = Start-Process $app "--self-test `"$report`"" -Wait -PassThru
+            if (Test-Path $report) { Get-Content $report }
+            if ($p.ExitCode) { throw "$key self-test ended with $($p.ExitCode)" }
+            # The window itself must open and stay open.
+            $open[$key] = Start-Process $app -PassThru
+          }
           Start-Sleep 20
-          $p.Refresh()
-          if ($p.HasExited) { throw "The window closed by itself ($($p.ExitCode))" }
-          "Window title: $($p.MainWindowTitle)"
-          if ($p.MainWindowTitle -ne "Imagen Batch") { throw "The window did not open" }
-          Stop-Process -Id $p.Id -Force
+          foreach ($key in $titles.Keys) {
+            $p = $open[$key]
+            $p.Refresh()
+            if ($p.HasExited) { throw "The $key window closed by itself ($($p.ExitCode))" }
+            "Window title: $($p.MainWindowTitle)"
+            if ($p.MainWindowTitle -ne $titles[$key]) { throw "The $key window did not open" }
+          }
+          $open.Values | ForEach-Object { Stop-Process -Id $_.Id -Force }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ImagenBatch-Setup
           path: dist/ImagenBatch-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: NHDental-Setup
+          path: dist/NHDental-Setup-*.exe
           if-no-files-found: error
           retention-days: 14

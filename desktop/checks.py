@@ -7,6 +7,7 @@ import time
 
 import imagen_batch
 import imagen_row_form as form
+from desktop.editions import IMAGEN
 
 OCR_TEXT = "IMAGEN BATCH TEST 2026"
 
@@ -29,14 +30,15 @@ def _picture_pdf(lines):
     return picture, out.getvalue()
 
 
-def check_carriers():
-    count = len(form.CARRIER_MAPPINGS)
-    if count < 12:
+def check_carriers(edition):
+    choices = imagen_batch.carrier_choices(form.FORM_PAGES[edition.page])
+    count = sum(bool(form.mapped_pdf_source(source)) for source, _label in choices)
+    if count < edition.min_carriers:
         raise RuntimeError(f"only {count} carriers were found")
     return f"{count} carriers"
 
 
-def check_ocr():
+def check_ocr(edition):
     import pytesseract
 
     picture, _pdf = _picture_pdf([OCR_TEXT])
@@ -46,20 +48,20 @@ def check_ocr():
     return f"Tesseract {str(pytesseract.get_tesseract_version()).split()[0]}"
 
 
-def check_output_pdf():
+def check_output_pdf(edition):
     import pdfplumber
 
     values = {key: "x" for key in form.ALL_FORM_FIELD_KEYS}
     values["patient_name"] = "Doe, Jane"
     for variant in ("bv", "ev"):
-        data = form.build_output_pdf_bytes(values, variant=variant, source="metlife")
+        data = form.build_output_pdf_bytes(values, variant=variant, source=edition.test_source)
         with pdfplumber.open(io.BytesIO(data)) as pdf:
             if "Doe, Jane" not in (pdf.pages[0].extract_text() or ""):
                 raise RuntimeError(f"the {variant.upper()} PDF is not right")
     return "BV and EV"
 
 
-def check_batch():
+def check_batch(edition):
     """Four scanned pages at once, each read in its own process."""
     names = ["Doe, Jane", "Roe, Ann", "Poe, Al", "Lee, Kim"]
     with tempfile.TemporaryDirectory() as folder:
@@ -70,15 +72,15 @@ def check_batch():
             with open(os.path.join(folder, f"{name}.pdf"), "wb") as handle:
                 handle.write(_picture_pdf(lines)[1])
             rows.append(imagen_batch.BatchRow(number, "", {"patient_name": name}))
-        imagen_batch.match_pdfs(rows, folder, "ucci")
-        imagen_batch.read_batch(rows, "ucci")
+        imagen_batch.match_pdfs(rows, folder, edition.test_source)
+        imagen_batch.read_batch(rows, edition.test_source)
         for row in rows:
             if row.status != imagen_batch.NEEDS_FIELDS or row.warnings:
                 raise RuntimeError(row.message or "; ".join(row.warnings) or row.status)
     return f"4 PDFs, {imagen_batch.default_workers()} at a time"
 
 
-def check_screens():
+def check_screens(edition):
     """A made-up patient through every screen: start, process, review, export."""
     from openpyxl import Workbook
 
@@ -95,7 +97,7 @@ def check_screens():
         with open(os.path.join(folder, "Doe, Jane.pdf"), "wb") as handle:
             handle.write(_picture_pdf(["Benefits for Jane Doe"] * 10)[1])
         session = Session(os.path.join(folder, "work"))
-        app = create_app(session, lambda kind: out)
+        app = create_app(session, lambda kind: out, edition=edition)
         client = app.test_client()
         base = {"base_url": "http://127.0.0.1"}
 
@@ -107,7 +109,7 @@ def check_screens():
         step(client.get("/?key=" + app.config["KEY"], **base), 302)
         step(client.get("/", **base))
         step(client.post("/start", json={
-            "source": "ucci", "verified_by": "Test", "date_verified": "2026-01-02",
+            "source": edition.test_source, "verified_by": "Test", "date_verified": "2026-01-02",
             "excel": excel, "pdfs": folder,
         }, **base))
         step(client.get("/batch", **base))
@@ -138,12 +140,12 @@ CHECKS = (
 )
 
 
-def run_checks():
+def run_checks(edition=IMAGEN):
     results = []
     for title, check in CHECKS:
         started = time.monotonic()
         try:
-            detail, passed = check(), True
+            detail, passed = check(edition), True
         except Exception as error:
             detail, passed = f"{type(error).__name__}: {error}", False
         results.append({

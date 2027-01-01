@@ -79,8 +79,9 @@ class BatchRow:
 # --- Carriers -------------------------------------------------------------
 
 
-def carrier_choices():
-    return form.PDF_SOURCE_CHOICES
+def carrier_choices(page=None):
+    """Carriers of one form (form.IMAGEN_PAGE or form.NH_PAGE), or of both."""
+    return page.choices if page else form.IMAGEN_PAGE.choices + form.NH_PAGE.choices
 
 
 def carrier_name(source):

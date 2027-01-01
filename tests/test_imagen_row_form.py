@@ -3046,6 +3046,13 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
         )
         self.assertNotIn('id="date_verified_picker" aria-label="Choose date" value="" disabled', html)
 
+    def test_tab_goes_to_the_next_editable_or_empty_field(self):
+        html = self.client.get("/imagen-row").get_data(as_text=True)
+        self.assertIn("function tabTarget(from, back)", html)
+        self.assertIn("if (input.readOnly || input.disabled) return false;", html)
+        # Only empty fields once a PDF was read; Shift+Tab reaches them all.
+        self.assertIn("const emptyOnly = !back && Boolean(lastReadPdfKey);", html)
+
     def test_dd_toolkit_is_a_pdf_source_with_fixed_payer(self):
         html = self.client.get("/imagen-row").get_data(as_text=True)
         self.assertIn('<option value="dd_toolkit">DD ToolKit</option>', html)

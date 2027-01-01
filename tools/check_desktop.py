@@ -4,7 +4,8 @@
     ./desktop.sh accept    save the current sample results as the correct ones
 
 Samples: ~/Downloads/Imagen batch sample/<carrier>/ with an allocation Excel and
-a PDFs folder, or the folder in IMAGEN_SAMPLES. The saved results hold patient
+a PDFs folder, or the folder in IMAGEN_SAMPLES. NH carriers have their own
+folder, such as "NH DD INS". The saved results hold patient
 details, so they stay beside the samples and never go in this public repository.
 """
 
@@ -23,6 +24,7 @@ sys.path.insert(0, ROOT)
 
 import imagen_batch as engine  # noqa: E402
 import imagen_row_form as form  # noqa: E402
+from desktop.editions import EDITIONS  # noqa: E402
 
 SAMPLES = os.path.expanduser(
     os.environ.get("IMAGEN_SAMPLES") or "~/Downloads/Imagen batch sample"
@@ -32,10 +34,14 @@ DATE = "01/02/2026"  # fixed, so that results do not change every day
 
 
 def source_of(folder_name):
-    """Carrier key of a sample folder: "DD Toolkit" -> "dd_toolkit"."""
+    """Carrier key of a sample folder: "DD Toolkit" -> "dd_toolkit",
+    "NH DD INS" -> "nh_dd_ins"."""
     wanted = folder_name.strip().lower()
     for source, label in engine.carrier_choices():
-        if wanted in (source, source.replace("_", " "), label.lower()):
+        names = [source, source.replace("_", " ")]
+        if not source.startswith(form.NH_SOURCE_PREFIX):
+            names.append(label.lower())  # NH and Imagen can have the same label
+        if wanted in names:
             return source
     return ""
 
@@ -154,7 +160,10 @@ def check_samples(accept=False, samples=SAMPLES):
         return passed, lines + [f"Saved the results of {len(now)} PDFs in {path}"]
     lines.append(f"{len(now)} PDFs, {changed} changed")
     read = {source_of(name.split("/")[0]) for name in now}
-    without = [label for source, label in engine.carrier_choices() if source not in read]
+    without = [
+        f"NH {label}" if source.startswith(form.NH_SOURCE_PREFIX) else label
+        for source, label in engine.carrier_choices() if source not in read
+    ]
     if without:
         lines.append("Not checked, no sample PDF: " + ", ".join(without))
     if changed:
@@ -175,11 +184,11 @@ def check_tests(name):
     return result.returncode == 0, lines[-1:] if result.returncode == 0 else lines[-40:]
 
 
-def check_self_test():
+def check_self_test(script):
     """The check that the installed Windows app also runs."""
     with tempfile.TemporaryDirectory() as folder:
         report = os.path.join(folder, "report.json")
-        result = run([sys.executable, os.path.join("desktop", "app.py"), "--self-test", report])
+        result = run([sys.executable, os.path.join("desktop", script), "--self-test", report])
         if not os.path.exists(report):
             return False, result.stdout.strip().splitlines()[-20:]
         with open(report, encoding="utf-8") as handle:
@@ -200,7 +209,8 @@ def main():
         f"Tests: {os.path.basename(path)[:-3]}": (check_tests, os.path.basename(path)[:-3])
         for path in sorted(glob.glob(os.path.join(ROOT, "tests", "test_*.py")))
     }
-    jobs["App self-test"] = (check_self_test,)
+    for edition in EDITIONS:
+        jobs[f"App self-test: {edition.name}"] = (check_self_test, edition.script)
     jobs["Sample PDFs"] = (check_samples,)
     failed = []
     with ThreadPoolExecutor(len(jobs)) as pool:

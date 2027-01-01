@@ -10,6 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from typing import NamedTuple
 
 from urllib.parse import unquote_plus
 
@@ -530,22 +531,14 @@ PDF_SOURCE_PAYERS = {
 }
 
 
-def pdf_source_from_form(form):
-    """Selected upload format. Empty until the user picks a dropdown value."""
+def pdf_source_from_form(form, page=None):
+    """Selected upload format. Empty until the user picks a dropdown value of
+    this page (Imagen when page is left out)."""
     raw = ""
     if form is not None and hasattr(form, "get"):
         raw = form.get("pdf_source")
     key = str(raw or "").strip().lower()
-    if key in {
-        PDF_SOURCE_DENTICON,
-        PDF_SOURCE_METLIFE,
-        PDF_SOURCE_DD_INS,
-        PDF_SOURCE_DD_TOOLKIT,
-    }:
-        return key
-    if mapped_pdf_source(key):
-        return key
-    return ""
+    return key if key in dict((page or IMAGEN_PAGE).choices) else ""
 
 
 def payer_named_on_the_link(form, current_payer):
@@ -8814,6 +8807,10 @@ IMAGEN_F_FIELD_KEYS = {
 # Denticon). Such a rule only documents where the value comes from.
 MAPPED_READER_RULE = "reader"
 IMAGEN_MAPPINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "imagen_mappings")
+# NH Dental has its own carriers, apart from Imagen. Their sources start with
+# "nh_", so a rule for one never reaches the other.
+NH_MAPPINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nh_mappings")
+NH_SOURCE_PREFIX = "nh_"
 
 
 def _mapped_field_number(name):
@@ -10318,11 +10315,46 @@ PDF_SOURCE_PAYERS.update(
         if mapping.get("payer")
     }
 )
+NH_CARRIER_MAPPINGS = {
+    source: mapping
+    for source, mapping in load_carrier_mappings(NH_MAPPINGS_DIR).items()
+    if source.startswith(NH_SOURCE_PREFIX)
+}
+PDF_SOURCE_PAYERS.update(
+    {
+        source: str(mapping["payer"])
+        for source, mapping in NH_CARRIER_MAPPINGS.items()
+        if mapping.get("payer")
+    }
+)
+
+
+class FormPage(NamedTuple):
+    """One of the two forms. Only the name, address and carriers differ."""
+
+    title: str
+    menu_group: str
+    path: str
+    choices: tuple
+
+
+IMAGEN_PAGE = FormPage(
+    "Imagen Row Form", "Imagen Allocation Automation", "/imagen-row", PDF_SOURCE_CHOICES
+)
+NH_PAGE = FormPage(
+    "NH Dental Form", "NH Allocation Automation", "/nh-dental",
+    tuple(
+        (source, str(mapping.get("label") or source))
+        for source, mapping in NH_CARRIER_MAPPINGS.items()
+    ),
+)
+FORM_PAGES = {page.path.strip("/"): page for page in (IMAGEN_PAGE, NH_PAGE)}
 
 
 def mapped_pdf_source(source):
     """The mapping for a mapped source key, or None."""
-    return CARRIER_MAPPINGS.get(str(source or "").strip().lower())
+    key = str(source or "").strip().lower()
+    return CARRIER_MAPPINGS.get(key) or NH_CARRIER_MAPPINGS.get(key)
 
 
 def mapped_ev_field_keys(mapping):
@@ -10341,7 +10373,8 @@ def pdf_reader_for_source(source, network="", patient=None):
         PDF_SOURCE_METLIFE: extract_metlife_fields_from_pdf_bytes,
         PDF_SOURCE_DD_INS: extract_dd_ins_fields_from_pdf_bytes,
         PDF_SOURCE_DD_TOOLKIT: extract_dd_toolkit_fields_from_pdf_bytes,
-    }.get(source)
+        # An NH mapping names the reader it starts from: "reader": "dd_ins".
+    }.get((mapping or {}).get("reader") or source)
     if python_reader:
         # Their mapping files describe the reader; only rules of another type
         # than "reader" change what is read.
@@ -11942,7 +11975,7 @@ PAGE_TEMPLATE = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Imagen Row Form</title>
+    <title>{{ page.title }}</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -12097,6 +12130,8 @@ PAGE_TEMPLATE = """
         .date-field input[type="date"]::-webkit-inner-spin-button {
             display: none;
         }
+        /* Keeps a field reached with Tab clear of the sticky action bar. */
+        .pdf-form input { scroll-margin: 40px 0 180px; }
         .action-bar {
             position: sticky;
             bottom: 0;
@@ -12275,13 +12310,13 @@ PAGE_TEMPLATE = """
             <h1>Excel Tools</h1>
             <p>Automation Suite</p>
         </div>
-        <div class="menu-group-header">Imagen Allocation Automation</div>
+        <div class="menu-group-header">{{ page.menu_group }}</div>
         <div class="menu-item" onclick="window.location.href='/comparison'">Comparison Tool</div>
-        <div class="menu-item active">Imagen Row Form</div>
+        <div class="menu-item active">{{ page.title }}</div>
     </div>
     <div class="main-content">
         <div class="section">
-            <h2>Imagen Row Form</h2>
+            <h2>{{ page.title }}</h2>
             <p class="hint">This form follows the output PDF row by row. Values from the allocation Link fill in automatically. Select the PDF source, upload the PDF, then complete the fields that are still empty.</p>
             <form id="imagen-row-form">
                 <div class="upload-box">
@@ -12781,7 +12816,7 @@ PAGE_TEMPLATE = """
             data.set('pdf', pdfInput.files[0]);
             showStatus('Reading PDF…', 'info');
             try {
-                const res = await fetch('/imagen-row/extract-pdf', { method: 'POST', body: data });
+                const res = await fetch('{{ page.path }}/extract-pdf', { method: 'POST', body: data });
                 const payload = await res.json();
                 if (!res.ok) {
                     showStatus(payload.error || 'Could not read PDF.', 'error');
@@ -12956,7 +12991,7 @@ PAGE_TEMPLATE = """
                 const filled = await fillFromUploadedPdf();
                 if (!filled.ok) return;
                 showStatus('Building PDF preview…', 'info');
-                const blob = await requestPdf('/imagen-row/preview');
+                const blob = await requestPdf('{{ page.path }}/preview');
                 if (previewObjectUrl) URL.revokeObjectURL(previewObjectUrl);
                 previewObjectUrl = URL.createObjectURL(blob);
                 previewFrame.src = previewObjectUrl + '#toolbar=0&navpanes=0';
@@ -13032,6 +13067,35 @@ PAGE_TEMPLATE = """
             }
         });
 
+        // Tab goes to the next field the user can type in. Once a PDF was read it
+        // goes to the next empty one. Shift+Tab goes back to any editable field,
+        // so an entry that was just typed can be corrected.
+        function tabTarget(from, back) {
+            const emptyOnly = !back && Boolean(lastReadPdfKey);
+            const side = back ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING;
+            const fields = Array.prototype.filter.call(
+                form.querySelectorAll('input[type="text"]'),
+                function (input) {
+                    if (input.readOnly || input.disabled) return false;
+                    if (!(from.compareDocumentPosition(input) & side)) return false;
+                    return !emptyOnly || String(input.value || '').trim() === '';
+                }
+            );
+            if (back) return fields[fields.length - 1] || null;
+            return fields[0] || document.getElementById('preview-btn');
+        }
+        form.addEventListener('keydown', function (event) {
+            if (event.key !== 'Tab' || event.ctrlKey || event.altKey || event.metaKey) return;
+            const from = event.target;
+            const fromPdf = from.id === 'pdf' && lastReadPdfKey && !event.shiftKey;
+            if (!fromPdf && !from.matches('input[type="text"]')) return;
+            const target = tabTarget(from, event.shiftKey);
+            if (!target || target.disabled) return;
+            event.preventDefault();
+            target.focus();
+            if (target.select) target.select();
+        });
+
         function rejectIncomplete(scope) {
             validationScope = scope || 'bv';
             fieldValidationOn = true;
@@ -13082,10 +13146,10 @@ PAGE_TEMPLATE = """
 
         form.addEventListener('submit', function (event) {
             event.preventDefault();
-            processForm('/imagen-row/process', 'Processing BV form…', 'bv');
+            processForm('{{ page.path }}/process', 'Processing BV form…', 'bv');
         });
         document.getElementById('process-ev-btn').addEventListener('click', function () {
-            processForm('/imagen-row/process-ev', 'Processing EV form…', 'ev');
+            processForm('{{ page.path }}/process-ev', 'Processing EV form…', 'ev');
         });
 
         // Date Verified defaults to today in the user's own time zone (the
@@ -13112,27 +13176,33 @@ PAGE_TEMPLATE = """
 """
 
 
-def render_page(values, error=""):
+def render_page(values, error="", page=None):
     from flask import render_template_string
 
+    page = page or IMAGEN_PAGE
+    mapped = {source: mapped_pdf_source(source) for source, _label in page.choices}
     return render_template_string(
         PAGE_TEMPLATE,
         form_layout=FORM_LAYOUT,
         field_labels=dict(_FILL_FIELDS),
-        pdf_sources=PDF_SOURCE_CHOICES,
+        page=page,
+        pdf_sources=page.choices,
         optional_field_keys=PDF_ONLY_FIELD_KEYS,
         date_fields=DATE_FIELD_KEYS,
         ev_field_keys=EV_FORM_FIELD_KEYS,
         dd_ins_ev_field_keys=list(DD_INS_EV_FORM_FIELD_KEYS),
         dd_toolkit_ev_field_keys=list(DD_TOOLKIT_EV_FORM_FIELD_KEYS),
         network_pdf_sources=[
-            source for source in CARRIER_MAPPINGS if mapped_source_needs_network(source)
+            source for source in mapped if mapped_source_needs_network(source)
         ],
         mapped_source_ev_field_keys={
             source: list(mapped_ev_field_keys(mapping))
-            for source, mapping in CARRIER_MAPPINGS.items()
+            for source, mapping in mapped.items()
+            if mapping
         },
-        pdf_source_payers=PDF_SOURCE_PAYERS,
+        pdf_source_payers={
+            source: PDF_SOURCE_PAYERS[source] for source in mapped if source in PDF_SOURCE_PAYERS
+        },
         ev_plan_note_fields=list(EV_PLAN_NOTE_FIELD_KEYS),
         placeholders={},
         date_input_value=_to_date_input_value,

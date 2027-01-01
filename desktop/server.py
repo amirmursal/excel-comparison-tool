@@ -18,9 +18,8 @@ from flask import (
 
 import imagen_batch as engine
 import imagen_row_form as form
+from desktop.editions import IMAGEN
 from imagen_batch import BatchError
-
-COOKIE = "imagen_batch"
 
 
 def open_on_computer(path):
@@ -31,9 +30,14 @@ def open_on_computer(path):
         subprocess.Popen(["open", path])
 
 
-def create_app(session, pick, version="", opener=open_on_computer):
+def create_app(session, pick, version="", opener=open_on_computer, edition=IMAGEN):
     """pick(kind) shows a file dialog: "excel", "pdfs", "pdf" or "out"."""
     app = Flask(__name__, template_folder="pages")
+    app.jinja_env.globals["app_name"] = edition.name
+    # Two apps on one computer share the address 127.0.0.1, not the cookie.
+    cookie = edition.key
+    form_page = form.FORM_PAGES[edition.page]
+    own_carriers = engine.carrier_choices(form_page)
     app.config["KEY"] = key = secrets.token_urlsafe(32)
 
     @app.before_request
@@ -43,9 +47,9 @@ def create_app(session, pick, version="", opener=open_on_computer):
         given = request.args.get("key", "")
         if request.path == "/" and given and hmac.compare_digest(given, key):
             response = redirect("/")
-            response.set_cookie(COOKIE, key, httponly=True, samesite="Strict")
+            response.set_cookie(cookie, key, httponly=True, samesite="Strict")
             return response
-        if not hmac.compare_digest(request.cookies.get(COOKIE, ""), key):
+        if not hmac.compare_digest(request.cookies.get(cookie, ""), key):
             abort(403)
 
     @app.after_request
@@ -72,7 +76,7 @@ def create_app(session, pick, version="", opener=open_on_computer):
             return redirect("/batch")
         carriers = [
             {"key": source, "label": label, "network": form.mapped_source_needs_network(source)}
-            for source, label in engine.carrier_choices()
+            for source, label in own_carriers
         ]
         return render_template(
             "start.html", carriers=sorted(carriers, key=lambda item: item["label"].lower()),
@@ -92,6 +96,8 @@ def create_app(session, pick, version="", opener=open_on_computer):
     @app.post("/start")
     def start():
         data = sent()
+        if data.get("source") not in dict(own_carriers):
+            raise BatchError("Choose a carrier.")
         session.start(**{
             name: data.get(name, "")
             for name in ("source", "network", "verified_by", "date_verified", "excel", "pdfs")
@@ -195,7 +201,7 @@ def create_app(session, pick, version="", opener=open_on_computer):
         if not row.values:
             return redirect("/batch")
         # The web form as it is, plus a bar with this app's own buttons.
-        page = form.render_page(row.values)
+        page = form.render_page(row.values, page=form_page)
         extra = render_template(
             "patient.html", row=row, source=session.source, pdf=os.path.basename(row.pdf_path),
             values={key: row.values.get(key) or "" for key in form.ALL_FORM_FIELD_KEYS},

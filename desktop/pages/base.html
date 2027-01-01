@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Imagen Batch</title>
+<title>{{ app_name }}</title>
 <style>
 :root { --ink:#1f2937; --soft:#5b6472; --line:#e2e5ec; --main:#4f46b5; --good:#166534; --bad:#b42318; --todo:#8a5a00; }
 * { box-sizing:border-box; }
@@ -25,7 +25,7 @@ input, select { font:inherit; width:100%; padding:9px 11px; border:1px solid #b9
 {% block style %}{% endblock %}
 </head>
 <body>
-<header><h1>Imagen Batch</h1><span>{% block where %}{% endblock %}</span></header>
+<header><h1>{{ app_name }}</h1><span>{% block where %}{% endblock %}</span></header>
 <main>{% block page %}{% endblock %}</main>
 <script>
 async function post(url, data) {

@@ -1875,6 +1875,9 @@ HTML_TEMPLATE = """
                 <div class="menu-item" onclick="window.location.href='/imagen-row'">
                     <span>Imagen Row Form</span>
                 </div>
+                <div class="menu-item" onclick="window.location.href='/nh-dental'">
+                    <span>NH Dental Form</span>
+                </div>
 
                 <div class="menu-group-header">General Automation</div>
                 <div class="menu-item {% if active_tab == 'general' %}active{% endif %}" onclick="switchTab('general')">
@@ -7318,13 +7321,17 @@ def root():
     return redirect("/comparison")
 
 
-@app.route("/imagen-row")
-def imagen_row_page():
-    return imagen_row_form.render_page(imagen_row_form.values_from_query(request.args))
+# The Imagen Row Form and the NH Dental Form share every route; the address
+# decides which carriers a page has.
+@app.route('/<any("imagen-row", "nh-dental"):page>')
+def imagen_row_page(page):
+    return imagen_row_form.render_page(
+        imagen_row_form.values_from_query(request.args), page=imagen_row_form.FORM_PAGES[page]
+    )
 
 
-@app.route("/imagen-row/extract-pdf", methods=["POST"])
-def imagen_row_extract_pdf():
+@app.route('/<any("imagen-row", "nh-dental"):page>/extract-pdf', methods=["POST"])
+def imagen_row_extract_pdf(page):
     pdf = request.files.get("pdf")
     if not pdf or not (pdf.filename or "").strip():
         return jsonify({"error": "Please upload a PDF"}), 400
@@ -7342,7 +7349,9 @@ def imagen_row_extract_pdf():
     )
     if name_error:
         return jsonify({"error": name_error}), 400
-    source = imagen_row_form.pdf_source_from_form(request.form)
+    source = imagen_row_form.pdf_source_from_form(
+        request.form, imagen_row_form.FORM_PAGES[page]
+    )
     if not source:
         return jsonify({"error": "Select a PDF source before uploading."}), 400
     imagen_row_form.normalize_network_status(current, source)
@@ -7380,12 +7389,14 @@ def imagen_row_extract_pdf():
     )
 
 
-def _imagen_row_pdf_response(as_attachment, variant="bv"):
+def _imagen_row_pdf_response(page, as_attachment, variant="bv"):
     values = imagen_row_form.apply_plan_notes_from_form(
         imagen_row_form.values_from_form(request.form),
         request.form,
     )
-    source = imagen_row_form.pdf_source_from_form(request.form)
+    source = imagen_row_form.pdf_source_from_form(
+        request.form, imagen_row_form.FORM_PAGES[page]
+    )
     imagen_row_form.normalize_network_status(values, source)
     missing = (
         imagen_row_form.missing_ev_fields(values, source)
@@ -7413,19 +7424,19 @@ def _imagen_row_pdf_response(as_attachment, variant="bv"):
     )
 
 
-@app.route("/imagen-row/preview", methods=["POST"])
-def imagen_row_preview():
-    return _imagen_row_pdf_response(as_attachment=False)
+@app.route('/<any("imagen-row", "nh-dental"):page>/preview', methods=["POST"])
+def imagen_row_preview(page):
+    return _imagen_row_pdf_response(page, as_attachment=False)
 
 
-@app.route("/imagen-row/process", methods=["POST"])
-def imagen_row_process():
-    return _imagen_row_pdf_response(as_attachment=True)
+@app.route('/<any("imagen-row", "nh-dental"):page>/process', methods=["POST"])
+def imagen_row_process(page):
+    return _imagen_row_pdf_response(page, as_attachment=True)
 
 
-@app.route("/imagen-row/process-ev", methods=["POST"])
-def imagen_row_process_ev():
-    return _imagen_row_pdf_response(as_attachment=True, variant="ev")
+@app.route('/<any("imagen-row", "nh-dental"):page>/process-ev', methods=["POST"])
+def imagen_row_process_ev(page):
+    return _imagen_row_pdf_response(page, as_attachment=True, variant="ev")
 
 
 @app.route("/comparison")
