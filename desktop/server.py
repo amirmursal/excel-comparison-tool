@@ -135,15 +135,22 @@ def create_app(session, pick, version="", opener=open_on_computer):
         session.look_again()
         return jsonify(session.state())
 
-    @app.post("/export")
-    def export():
+    def export_with(work):
         folder = session.settings.get("out_folder", "")
         if not os.path.isdir(folder):
             folder = pick("out")
         if not folder:
             return jsonify({**session.state(), "result": None})
-        result = session.export(folder)
+        result = work(folder)
         return jsonify({**session.state(), "result": result})
+
+    @app.post("/export")
+    def export():
+        return export_with(session.export)
+
+    @app.post("/export-missing")
+    def export_missing():
+        return export_with(session.export_missing)
 
     @app.post("/open-export")
     def open_export():

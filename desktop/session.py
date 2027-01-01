@@ -2,7 +2,7 @@
 
 The copy (batch.json) holds patient details. It exists only so that a batch can
 continue after the app was closed, and is deleted when every patient is
-exported or the user closes the batch. No log is written.
+complete and exported or the user closes the batch. No log is written.
 """
 
 import dataclasses
@@ -11,6 +11,7 @@ import os
 import threading
 
 import imagen_batch as engine
+from desktop.missing_excel import in_dropbox, write_missing_excel
 from imagen_batch import BatchError
 
 UNREAD = (engine.MATCHED, engine.MISSING_PDF, engine.NEEDS_CHOICE)
@@ -107,7 +108,7 @@ class Session:
     # --- Steps ---
 
     def finished(self):
-        return bool(self.rows) and all(row.exported for row in self.rows)
+        return bool(self.rows) and all(row.exported and not row.incomplete for row in self.rows)
 
     def busy(self):
         return bool(self.worker and self.worker.is_alive())
@@ -249,6 +250,32 @@ class Session:
             "folder": os.path.dirname(saved[0].exported[0]) if saved else "",
         }
 
+    def export_missing(self, out_folder):
+        """Export every patient who was read, also with empty fields, and save
+        the missing data Excel beside the PDFs."""
+        self._not_busy()
+        read = [row for row in self.rows if row.status in (engine.READY, engine.NEEDS_FIELDS)]
+        if not read:
+            raise BatchError("No patient is read yet. Press Process first.")
+        problems = engine.export_batch(self.rows, self.source, out_folder, incomplete=True)
+        for row in read:
+            row.message = ""
+        for row, problem in problems:
+            row.message = problem
+        self.remember(out_folder=out_folder)
+        self._save()
+        path = write_missing_excel(
+            self.rows, self.excel, engine.export_folder(self.source, out_folder)
+        )
+        exported = [row for row in self.rows if row.exported]
+        return {
+            "file": path,
+            "missing": sum(row.incomplete for row in exported),
+            "without_pdf": len(self.rows) - len(exported),
+            "problems": len(problems),
+            "dropbox": in_dropbox(path),
+        }
+
     # --- For the screen ---
 
     def state(self):
@@ -278,7 +305,10 @@ class Session:
             "where": row.where,
             "pdf": os.path.basename(row.pdf_path),
             "candidates": [os.path.basename(path) for path in row.candidates],
-            "status": "Exported" if row.exported else row.status,
+            "status": (
+                row.status if not row.exported
+                else "Exported, IBV" if row.incomplete else "Exported"
+            ),
             "message": row.message,
             "missing": missing,
             "warnings": row.warnings,

@@ -42,7 +42,9 @@ def fake_read(rows, source, network="", verified_by="", date_verified="", **kwar
             kwargs["on_progress"](row, number, len(rows))
 
 
-class ScreensTest(BatchTestCase):
+class ScreensCase(BatchTestCase):
+    """An open app with its own folders; PDFs are not really read."""
+
     def setUp(self):
         super().setUp()
         self.work = os.path.join(self.folder, "work")
@@ -81,6 +83,8 @@ class ScreensTest(BatchTestCase):
     def statuses(self):
         return [row["status"] for row in self.session.state()["rows"]]
 
+
+class ScreensTest(ScreensCase):
     def test_needs_the_key_and_this_computer(self):
         app = create_app(self.session, self.picked.get)
         stranger = app.test_client()

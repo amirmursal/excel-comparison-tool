@@ -54,11 +54,30 @@ computer, so the server does no work.
 - Nothing is overwritten: a second export adds "(2)".
 - The original Excel and PDFs are never changed.
 
+### Missing data Excel (added 2027-01-01)
+
+**Export missing data Excel** saves the PDFs of every patient who was read, also
+with empty required fields, and a copy of the allocation Excel beside them:
+`<Excel name> - missing data.xlsx`.
+
+- All rows stay. An existing Remark column is used, else one is added.
+- Remark is `IBV` when a required BV or EV field is empty in the exported PDF.
+  Other remarks are kept.
+- PDF Location links to the BV PDF and PDF Location EV to the EV PDF.
+- A patient without an exported PDF gets no remark and no link.
+- When the export folder is inside the user's synced Dropbox folder, the links
+  are dropbox.com links. They share nothing: only people who already have the
+  folder can open them. Otherwise they work only on this computer.
+- If the allocation Excel changed after the start, nothing is written.
+- **Export** still saves only complete patients.
+
 ## Privacy
 
-- PDFs, the Excel and patient details never leave the computer.
+- The app sends no PDFs, Excel or patient details anywhere. If the user picks an
+  export folder inside Dropbox, the Dropbox program uploads what is saved there.
 - The app goes online only to check for and download updates.
-- Working data is deleted after export or when the batch is closed. After a crash
+- Working data is deleted when every patient is complete and exported, or when
+  the batch is closed. After a crash
   or after closing the app the user can continue or discard the batch.
 - The app writes no log files.
 - The screens are served only inside the computer, and only to the app window.

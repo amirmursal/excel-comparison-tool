@@ -123,6 +123,9 @@ def check_screens():
         result = step(client.post("/export", **base)).get_json()["result"]
         if result["saved"] != 1 or len(os.listdir(result["folder"])) != 2:
             raise RuntimeError("the export is not complete")
+        result = step(client.post("/export-missing", **base)).get_json()["result"]
+        if not os.path.isfile(result["file"]):
+            raise RuntimeError("the missing data Excel was not saved")
     return "start, process, review and export"
 
 

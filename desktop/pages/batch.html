@@ -8,7 +8,7 @@ table { width:100%; border-collapse:collapse; background:#fff; border:1px solid 
 th, td { text-align:left; vertical-align:top; padding:11px 14px; border-bottom:1px solid var(--line); }
 th { font-size:13px; color:var(--soft); background:#fafbfd; position:sticky; top:0; }
 td small { display:block; color:var(--soft); overflow-wrap:anywhere; } td:nth-child(3) { max-width:420px; }
-.state { font-weight:600; white-space:nowrap; } .Ready, .Exported { color:var(--good); } .Failed, .Link { color:var(--bad); } .Missing, .Needs { color:var(--todo); }
+.state { font-weight:600; white-space:nowrap; } .Ready, .Exported, .Exported\, { color:var(--good); } .Failed, .Link { color:var(--bad); } .Missing, .Needs { color:var(--todo); }
 .do { display:flex; gap:7px; flex-wrap:wrap; } .do select { width:auto; max-width:260px; padding:5px 8px; font-size:14px; }
 details { margin-top:16px; } summary { cursor:pointer; font-weight:600; }
 .out { margin-top:16px; }
@@ -17,7 +17,7 @@ details { margin-top:16px; } summary { cursor:pointer; font-weight:600; }
 <div id="note" class="note" role="alert" hidden></div>
 <div class="bar">
   <button id="process"></button><button id="stop" class="plain" hidden>Stop</button>
-  <button id="export"></button><button id="show" class="plain" hidden>Open export folder</button>
+  <button id="export"></button><button id="missing" class="plain">Export missing data Excel</button><button id="show" class="plain" hidden>Open export folder</button>
   <span class="gap"></span><button id="close" class="plain">Close batch</button>
 </div>
 <div id="progress" hidden><progress id="meter"></progress><p id="count" class="soft" role="status" style="margin-bottom:14px"></p></div>
@@ -29,12 +29,13 @@ details { margin-top:16px; } summary { cursor:pointer; font-weight:600; }
 {% block script %}<script>
 let state = {{ state|tojson }}, filter = 'All', timer = null;
 const el = function (id) { return document.getElementById(id); };
-const TODO = ['Missing PDF','Needs a choice','Link problem','Needs fields','Failed'];
+const exported = function (r) { return r.status.startsWith('Exported'); };
+const TODO = ['Missing PDF','Needs a choice','Link problem','Needs fields','Failed','Exported, IBV'];
 const GROUPS = {
   'All': function () { return true; },
   'To do': function (r) { return TODO.includes(r.status); },
   'Ready': function (r) { return r.status === 'Ready'; },
-  'Exported': function (r) { return r.status === 'Exported'; }
+  'Exported': function (r) { return exported(r); }
 };
 function make(tag, text, name) { const e = document.createElement(tag); if (text) e.textContent = text; if (name) e.className = name; return e; }
 function how(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
@@ -49,7 +50,7 @@ function action(text, work, main) {
 function actions(r) {
   const box = make('div', '', 'do'), row = '/rows/' + r.id;
   const other = function (text) { return action(text, function () { run(row + '/pdf'); }); };
-  if (['Needs fields','Ready','Exported'].includes(r.status)) {
+  if (exported(r) || ['Needs fields','Ready'].includes(r.status)) {
     box.append(action(r.status === 'Needs fields' ? 'Fill in' : 'Check', function () { location.href = row; }, r.status === 'Needs fields'));
   }
   if (state.busy) return box;
@@ -66,6 +67,7 @@ function actions(r) {
   }
   return box;
 }
+function empties() { return state.rows.filter(function (r) { return r.status === 'Needs fields'; }).length; }
 function draw() {
   const count = function (name) { return state.rows.filter(GROUPS[name]).length; };
   const read = state.rows.filter(function (r) { return r.status === 'Matched' || r.status === 'Failed'; }).length;
@@ -73,6 +75,7 @@ function draw() {
   el('process').textContent = read ? 'Process ' + how(read, 'PDF', 'PDFs') : 'Process'; el('process').disabled = state.busy || !read;
   el('process').className = read ? '' : 'plain';
   el('export').textContent = ready ? 'Export ' + how(ready, 'patient', 'patients') : 'Export'; el('export').disabled = state.busy || !ready;
+  el('missing').disabled = state.busy || !(ready || count('Exported') || empties());
   el('stop').hidden = !state.busy; el('stop').disabled = state.stopping;
   el('show').hidden = !count('Exported'); el('close').disabled = state.busy;
   el('progress').hidden = !state.busy; el('meter').max = state.total || 1; if (state.done) el('meter').value = state.done; else el('meter').removeAttribute('value');
@@ -112,12 +115,23 @@ el('change').addEventListener('click', async function () { const got = await run
 el('export').addEventListener('click', async function () {
   el('export').disabled = true;
   const got = await run('/export'); if (!got) { draw(); return; } if (!got.result) return;
-  const left = state.rows.filter(function (r) { return r.status !== 'Exported'; }).length;
+  const left = state.rows.filter(function (r) { return !exported(r); }).length;
   say(how(got.result.saved, 'patient', 'patients') + ' saved in ' + got.result.folder + '.' + (left ? ' ' + left + ' not exported yet.' : ' All done.'),
     got.result.problems ? 'bad' : 'good');
 });
+el('missing').addEventListener('click', async function () {
+  const n = empties();
+  if (n && !confirm(how(n, 'patient has', 'patients have') + ' empty fields. Their PDFs are saved with those fields blank and marked IBV in the Excel. Continue?')) return;
+  el('missing').disabled = true;
+  const got = await run('/export-missing'); if (!got) { const text = el('note').textContent; try { state = await (await fetch('/state')).json(); } catch (error) {} draw(); say(text, 'bad'); return; } if (!got.result) return;
+  const r = got.result;
+  say('Saved ' + r.file + '. ' + how(r.missing, 'patient', 'patients') + ' marked IBV.'
+    + (r.without_pdf ? ' ' + how(r.without_pdf, 'patient has', 'patients have') + ' no exported PDF.' : '')
+    + (r.dropbox ? '' : ' The export folder is not in Dropbox, so the links work only on this computer.'),
+    r.problems || !r.dropbox ? 'bad' : 'good');
+});
 el('close').addEventListener('click', async function () {
-  const left = state.rows.filter(function (r) { return r.status !== 'Exported'; }).length;
+  const left = state.rows.filter(function (r) { return !exported(r); }).length;
   if (left && !confirm(how(left, 'patient is', 'patients are') + ' not exported. Close the batch and delete this work? Your Excel and PDFs stay.')) return;
   if (await run('/close')) location.href = '/';
 });

@@ -65,6 +65,10 @@ class BatchRow:
     def patient(self):
         return self.link_values.get("patient_name", "")
 
+    @property
+    def incomplete(self):
+        return bool(self.missing_bv or self.missing_ev)
+
 
 # --- Carriers -------------------------------------------------------------
 
@@ -491,15 +495,18 @@ def _numbered(path, number):
     return path if number == 1 else f"{stem} ({number}){extension}"
 
 
-def export_row(row, source, out_folder, today=None):
-    """Save BV and EV of one Ready patient. An existing file is never replaced;
+def export_folder(source, out_folder, today=None):
+    day = (today or date.today()).isoformat()
+    return os.path.join(out_folder, f"{day} - {form._download_name_part(carrier_name(source))}")
+
+
+def export_row(row, source, out_folder, today=None, incomplete=False):
+    """Save BV and EV of one Ready patient; with incomplete also of one who
+    Needs fields, with those left blank. An existing file is never replaced;
     BV and EV get the same "(2)"."""
-    if row.status != READY:
+    if row.status != READY and not (incomplete and row.status == NEEDS_FIELDS):
         raise BatchError("Only patients who are ready can be exported.")
-    folder = os.path.join(
-        out_folder,
-        f"{(today or date.today()).isoformat()} - {form._download_name_part(carrier_name(source))}",
-    )
+    folder = export_folder(source, out_folder, today)
     files = [
         (
             os.path.join(folder, form.output_pdf_download_name(row.values, variant, source)),
@@ -526,15 +533,16 @@ def export_row(row, source, out_folder, today=None):
     return written
 
 
-def export_batch(rows, source, out_folder, today=None):
-    """Export every Ready patient who is not exported yet. Returns
-    [(row, problem)] for the ones that could not be saved."""
+def export_batch(rows, source, out_folder, today=None, incomplete=False):
+    """Export every Ready patient who is not exported yet; with incomplete also
+    the ones who Need fields. Returns [(row, problem)] for the ones that could
+    not be saved."""
     problems = []
     for row in rows:
-        if row.status != READY or row.exported:
+        if row.status not in ((READY, NEEDS_FIELDS) if incomplete else (READY,)) or row.exported:
             continue
         try:
-            export_row(row, source, out_folder, today)
+            export_row(row, source, out_folder, today, incomplete)
         except Exception as error:
             problems.append((row, f"Could not be saved ({type(error).__name__})."))
     return problems

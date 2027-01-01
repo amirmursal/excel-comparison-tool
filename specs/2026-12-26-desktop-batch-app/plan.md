@@ -37,15 +37,36 @@ Files: `desktop/session.py`, `desktop/server.py`, `desktop/pages/`.
 
 **Try it:** a full MetLife batch on Windows.
 
-## Step 4: Automatic updates
+## Step 4: Test without a build (built)
 
-1. You push a version tag, such as `v1.0.1`.
-2. GitHub Actions runs the tests. If one fails, nothing is published.
-3. It builds the installer and publishes it.
-4. At the next start the app offers the update. It never updates during a batch.
+- `./desktop.sh` opens the app on the Mac from the source code.
+- `./desktop.sh check` runs all tests, the app's self-test, and the sample PDFs
+  against saved results.
+- `./desktop.sh accept` saves the current sample results as the correct ones.
+
+The saved results hold patient details. They stay beside the samples, outside
+this public repository.
+
+## Step 5: Windows check on every push (not started)
+
+The existing build, install and self-test run by themselves, not only by hand.
+
+## Step 6: Update app button (not started)
+
+Decided 2027-01-01: updates come from the public GitHub repository, and
+installing them is optional.
+
+1. You push a version tag, such as `v1.1.0`. GitHub tests, builds, signs and
+   publishes it as a beta. If a test fails, nothing is published.
+2. Only the test computer is offered betas. After the check, the same file is
+   released to everyone, without a new build.
+3. At the start the app looks for a newer version and shows **Update app**.
    Without internet the app still works.
+4. The button is off while PDFs are read. An unfinished batch is kept.
+5. The app checks the signature, closes, installs and opens again.
+6. GitHub tests an update from the old version, with an unfinished batch.
 
-**Try it:** install 1.0.0, publish 1.0.1, and restart the app.
+The first version with the button is installed by hand.
 
 ## Risks
 
