@@ -357,6 +357,7 @@ AIRPAY_NOT_TO_WORK_LOCATIONS = {
     "aesthetica contemporary dentistry",
     "alaniz dental group",
     "bayshore dental",
+    "brennan dental",
     "bruce mitchell family dentistry",
     "connor family dentistry",
     "denmark dentistry",
