@@ -5531,6 +5531,9 @@ def _dd_ins_has_code(text, code):
     return False
 
 
+_DD_INS_QUADS_NOTE = "Requires radiographs and periodontal charting"
+
+
 def _dd_ins_quads_allowed(limitation):
     """Sentence of the D4341 Limitation that mentions "quads", else "No Limit".
 
@@ -5543,16 +5546,15 @@ def _dd_ins_quads_allowed(limitation):
         if re.search(r"\bquads?\b", sentence, re.IGNORECASE):
             answer = _clean_extracted(sentence).rstrip(".")
             break
-    # "Requires radiographs and periodontal charting." is added after it.
-    requires = next(
-        (
-            _clean_extracted(sentence).rstrip(".")
-            for sentence in sentences
-            if re.match(r"\s*requires\b", sentence, re.IGNORECASE)
-        ),
-        "",
+    # "Requires radiographs and periodontal charting." is added after it. OCR
+    # can read the full stop before it as a comma, or drop it. "No Limit"
+    # always carries the note, also when the PDF does not print it.
+    requires = re.search(
+        r"(?:^\s*|[.,;]\s+)([Rr]equires\b[^.]*)|\b(Requires\b[^.]*)", str(limitation or "")
     )
-    return f"{answer} - {requires}" if requires else answer
+    if not requires:
+        return f"{answer} - {_DD_INS_QUADS_NOTE}" if answer == "No Limit" else answer
+    return f"{answer} - {_clean_extracted(requires.group(1) or requires.group(2))}"
 
 
 def _dd_ins_limitation_codes(limitation):
@@ -5560,15 +5562,13 @@ def _dd_ins_limitation_codes(limitation):
     return {code.upper() for code in re.findall(r"\bD\d{4}\b", str(limitation or ""), re.I)}
 
 
-def _dd_ins_d4910_combined_d1110(d4910_limit, d1110_limit):
-    """"Yes" when the D4910 and D1110 Limitations name each other's code
-    (D1110 in the D4910 Limitation, or D4910 in the D1110 Limitation)."""
-    if not d4910_limit and not d1110_limit:
+def _dd_ins_d4910_combined_d1110(d4910_limit):
+    """"Yes" when the D4910 Limitation names D1110, else "No". Only the D4910
+    box is read: the website gives the shared frequency there. "" when that
+    box has no Limitation."""
+    if not d4910_limit:
         return ""
-    combined = "D1110" in _dd_ins_limitation_codes(d4910_limit) or (
-        "D4910" in _dd_ins_limitation_codes(d1110_limit)
-    )
-    return "Yes" if combined else "No"
+    return "Yes" if "D1110" in _dd_ins_limitation_codes(d4910_limit) else "No"
 
 
 def _dd_ins_crowns_downgrade(text):
@@ -5598,10 +5598,11 @@ _DD_INS_DEDUCTIBLE_TYPES = tuple(
 def _dd_ins_ortho_deductible(text, page_word_lists):
     """Ortho Deductible from the Deductibles table.
 
-    "Ded Apply to Ortho" when a Deductible row lists Orthodontics as a
-    Treatment type, else "No Ded for Ortho". A Lifetime deductible covering
-    Orthodontics adds its amount: "Ded Apply to Ortho - Lifetime $50.00".
-    "" when the PDF has no Deductibles table.
+    "Ded Apply to Ortho - Deductible $100.00 & Remaining $0.00" when a Deductible row
+    lists Orthodontics as a Treatment type, with that row's Amount and
+    Remaining; else "No Ded for Ortho". A Lifetime row is used before the
+    others ("... - Lifetime Deductible $50.00 & Remaining $50.00"), an Individual row
+    before a Family one. "" when the PDF has no Deductibles table.
     """
     if not re.search(r"^Deductibles\s*$", str(text or ""), re.IGNORECASE | re.MULTILINE):
         return ""
@@ -5616,16 +5617,22 @@ def _dd_ins_ortho_deductible(text, page_word_lists):
     ]
     if not ortho_types:
         return "No Ded for Ortho"
-    lifetime = next((name for name in ortho_types if name.startswith("Lifetime")), "")
-    if lifetime:
+    compact = re.sub(r"\s+", " ", str(text or ""))
+    for name in sorted(
+        ortho_types, key=lambda n: (not n.startswith("Lifetime"), " Individual " not in n)
+    ):
+        # Amount, then Used and Remaining when they are printed.
         row = re.search(
-            rf"^{re.escape(lifetime)}\b.*?(\$[\d,]+\.\d{{2}})",
-            str(text or ""),
-            re.IGNORECASE | re.MULTILINE,
+            rf"\b{re.escape(name)}\b[^$]{{0,200}}?({_MONEY_AMOUNT})"
+            rf"(?:\s+{_MONEY_AMOUNT}\s+({_MONEY_AMOUNT}))?",
+            compact,
+            re.IGNORECASE,
         )
-        amount = row.group(1) if row else ""
-        if amount:
-            return f"Ded Apply to Ortho - Lifetime {amount}"
+        if row:
+            kind = "Lifetime " if name.startswith("Lifetime") else ""
+            kind += "Family " if " Family " in name else ""
+            remaining = f" & Remaining {row.group(2)}" if row.group(2) else ""
+            return f"Ded Apply to Ortho - {kind}Deductible {row.group(1)}{remaining}"
     return "Ded Apply to Ortho"
 
 
@@ -5670,12 +5677,16 @@ def _dd_ins_fix_codes(text):
     """Restore procedure codes the PDF text layer misprinted.
 
     A five-character word starting with D or 0 whose rest is digits or the
-    look-alikes O/I/l becomes "D" plus four digits.
+    look-alikes O/I/l becomes "D" plus four digits. OCR also drops a 1 from
+    the cleaning codes: "D110, D120" is "D1110, D1120". D120 is only
+    restored right after D1110, where it cannot be D0120.
     """
-    return _DD_INS_GARBLED_CODE_RE.sub(
+    fixed = _DD_INS_GARBLED_CODE_RE.sub(
         lambda match: "D" + match.group(1).translate(_DD_INS_CODE_DIGITS),
         str(text or ""),
     )
+    fixed = re.sub(r"\bD110\b", "D1110", fixed)
+    return re.sub(r"\b(D1110,?\s+(?:(?:and|or)\s+)?)D120\b", r"\1D1120", fixed)
 
 
 def _dd_ins_procedure_limitation(page_word_lists, code, member_type=""):
@@ -8513,10 +8524,7 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     perio_maint_limit = _dd_ins_procedure_limitation(layout_pages, "D4910", member_type)
     if perio_maint_limit:
         found["perio_maint_limitations"] = perio_maint_limit
-    d4910_d1110 = _dd_ins_d4910_combined_d1110(
-        perio_maint_limit,
-        _dd_ins_procedure_limitation(layout_pages, "D1110", member_type),
-    )
+    d4910_d1110 = _dd_ins_d4910_combined_d1110(perio_maint_limit)
     if d4910_d1110:
         found["frequency_d4910_d1110"] = d4910_d1110
     # The text layer prints D4341 as "04341".
@@ -8651,8 +8659,10 @@ def extract_dd_ins_fields_from_pdf_bytes(pdf_bytes):
     if fmd_limit:
         found["fmd_d4355_limitations"] = fmd_limit
     # Bone graft: the portal often prints only a Comments line (no table and
-    # no percentage). A missing percentage is written as "-".
-    found["bone_graft_d7953"] = _dd_ins_procedure_percent(text, "D7953") or "-"
+    # no percentage), which is "Not Covered". "-" when D7953 is not printed.
+    found["bone_graft_d7953"] = _dd_ins_procedure_percent(text, "D7953") or (
+        "Not Covered" if _dd_ins_has_code(text, "D7953") else "-"
+    )
     # Percentage and Limitations columns (not the single "note" cell).
     found["bone_graft_d7953_source"] = "columns"
     # Limitation column when printed, else the Comments line.

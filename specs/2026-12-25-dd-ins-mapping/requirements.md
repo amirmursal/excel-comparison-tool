@@ -26,7 +26,7 @@ print, and gets filled BV and EV output PDFs.
 | R2 | A procedure uses its own Benefits search block: heading percentage and Limitation column | Mapping doc |
 | R3 | Screenshot pages are read with OCR; code headings are read again close up | OCR misread codes such as D2391 |
 | R4 | A code that is not printed stays empty | Reader code; F52 and F82 are the exception |
-| R5 | F52, F39, F82, F84 and F86 show `-` when no percentage is printed; the first four use Comments as limitation | Reader code |
+| R5 | F39, F82, F84 and F86 show `-` when no percentage is printed, F52 `Not Covered`; F52, F39, F82 and F84 use Comments as limitation | Reader code |
 | R6 | When a code has a block per member, the patient's member type picks it | Reader code |
 
 ## Special fields
@@ -40,12 +40,12 @@ print, and gets filled BV and EV output PDFs.
 | F38 / F41 | Last covered age: "up to and not including age 19" gives `18`; see Q1 |
 | F42 | Tooth code column, else the Tooth code pop-up |
 | F45 / F66 | `No Downgrade` when the code has a percentage, else `Downgrade` |
-| F56 | `Yes` when D4910 and D1110 limitations name each other |
-| F59 | Sentence about quads, else `No Limit` |
+| F56 | `Yes` when the D4910 limitation names D1110, else `No`; only the D4910 box is read |
+| F59 | Sentence about quads, else `No Limit`; then the "Requires radiographs and periodontal charting" sentence, always added to `No Limit` |
 | F60 / F61 | `Covered` or `Not Covered` |
 | F69 | Always `Seat Date` |
 | F88 / F89 | Maximums row whose treatment type is Orthodontics |
-| F90 | `Ded Apply to Ortho` or `No Ded for Ortho` |
+| F90 | `Ded Apply to Ortho - Deductible $100.00 & Remaining $0.00` or `No Ded for Ortho` |
 | F91-F94 | Service dates of the last two years, else `No History` |
 | F95 | All dates of D0210 and D0330, else `No History` |
 | F98 | Member ID; replaces the link's Subscriber ID |

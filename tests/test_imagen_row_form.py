@@ -5795,8 +5795,17 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             quads("Requires charting. Limited to 2 quads per day."),
             "Limited to 2 quads per day - Requires charting",
         )
-        self.assertEqual(quads("No Limitation"), "No Limit")
-        self.assertEqual(quads(""), "No Limit")
+        # OCR read the full stop before "Requires" as a comma, or lost it.
+        for before in ("two calendar years, ", "two calendar years "):
+            self.assertEqual(
+                quads(f"Benefit is limited to once per quadrant within {before}Requires "
+                      "radiographs and periodontal charting. Frequency may be affected."),
+                "No Limit - Requires radiographs and periodontal charting",
+            )
+        # "No Limit" always carries the note, also when the PDF has none.
+        note = "No Limit - Requires radiographs and periodontal charting"
+        self.assertEqual(quads("No Limitation"), note)
+        self.assertEqual(quads(""), note)
 
     def test_dd_ins_insurance_company_phone(self):
         company_phone = imagen_row_form._dd_ins_insurance_company_phone
@@ -5819,20 +5828,19 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
     def test_dd_ins_d4910_combined_d1110(self):
         combined = imagen_row_form._dd_ins_d4910_combined_d1110
         self.assertEqual(
-            combined(
-                "Benefit is limited to two of either D4910 or D4346 within a calendar year",
-                "Benefit is limited to two of any prophylaxis procedures for codes "
-                "D1110, D1120, D4346, and D4355.",
-            ),
+            combined("Benefit is limited to two of either D4910 or D4346 within a calendar year"),
             "No",
         )
         self.assertEqual(
-            combined("Limited to two of D4910, D1110 per year", "Twice per year"), "Yes"
+            combined("Limited to two of D4910, D1110 per year"), "Yes"
         )
-        self.assertEqual(
-            combined("Twice per year", "Two of D1110, D1120, D4910 per year"), "Yes"
-        )
-        self.assertEqual(combined("", ""), "")
+        self.assertEqual(combined("Twice per year"), "No")
+        self.assertEqual(combined(""), "")
+        # OCR drops a 1 from the cleaning codes.
+        fixed = imagen_row_form._dd_ins_fix_codes("for codes D110, D120, D4346, D4355, and D4910.")
+        self.assertEqual(fixed, "for codes D1110, D1120, D4346, D4355, and D4910.")
+        self.assertEqual(combined(fixed), "Yes")
+        self.assertEqual(imagen_row_form._dd_ins_fix_codes("D120 and D0150"), "D120 and D0150")
 
     def test_dd_ins_provisions_heading_split_by_ocr(self):
         # OCR puts "Plan" and "provisions" on rows 4pt apart.
@@ -6180,9 +6188,9 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
                 return imagen_row_form.extract_dd_ins_fields_from_pdf_bytes(b"")[1]
 
         found = extract("No Limitation on quadrants per day. Limitations apply")
-        self.assertEqual(found["quads_allowed_one_day"], "No Limit")
+        self.assertEqual(found["quads_allowed_one_day"], "No Limit - Requires radiographs and periodontal charting")
         found = extract("Benefit is limited to once per quadrant within a 24 month period.")
-        self.assertEqual(found["quads_allowed_one_day"], "No Limit")
+        self.assertEqual(found["quads_allowed_one_day"], "No Limit - Requires radiographs and periodontal charting")
         self.assertEqual(
             found["srp_d4341_limitations"],
             "Benefit is limited to once per quadrant within a 24 month period.",
@@ -9067,8 +9075,20 @@ class DdInsOrthoDeductibleTest(unittest.TestCase):
         pages = self._table([("Carryover Individual Deductible", ["Diagnostic", "Orthodontics"])])
         text = "Deductibles\nCarryover Individual Deductible Diagnostic PPO $50.00 $50.00 $0.00\n"
         self.assertEqual(
-            imagen_row_form._dd_ins_ortho_deductible(text, pages), "Ded Apply to Ortho"
+            imagen_row_form._dd_ins_ortho_deductible(text, pages),
+            "Ded Apply to Ortho - Deductible $50.00 & Remaining $0.00",
         )
+        # The Family row prints first; the Individual one is used.
+        pages = self._table([("Calendar Family Deductible", ["Orthodontics"]),
+                             ("Calendar Individual Deductible", ["Orthodontics"])])
+        family = "Deductibles\nCalendar Family Deductible Diagnostic PPO $300.00 $100.00 $200.00\n"
+        both = family + "Calendar Individual Deductible Diagnostic PPO $100.00 $100.00 $0.00\n"
+        self.assertEqual(imagen_row_form._dd_ins_ortho_deductible(both, pages),
+                         "Ded Apply to Ortho - Deductible $100.00 & Remaining $0.00")
+        self.assertEqual(imagen_row_form._dd_ins_ortho_deductible(family, pages),
+                         "Ded Apply to Ortho - Family Deductible $300.00 & Remaining $200.00")
+        self.assertEqual(imagen_row_form._dd_ins_ortho_deductible("Deductibles\n", pages),
+                         "Ded Apply to Ortho")
 
     def test_no_deductible_for_ortho(self):
         pages = self._table([("Calendar Individual Deductible", ["Diagnostic", "Periodontics"])])
@@ -9089,7 +9109,7 @@ class DdInsOrthoDeductibleTest(unittest.TestCase):
         )
         self.assertEqual(
             imagen_row_form._dd_ins_ortho_deductible(text, pages),
-            "Ded Apply to Ortho - Lifetime $100.00",
+            "Ded Apply to Ortho - Lifetime Deductible $100.00 & Remaining $100.00",
         )
 
 
@@ -9128,6 +9148,12 @@ class DdInsArestinFromD4381Test(unittest.TestCase):
     def test_d4341_used_when_d4381_not_printed(self):
         found = self._extract("D4341 75%\n")
         self.assertEqual(found["arestin_d4381"], "Covered")
+
+    def test_d7953_printed_without_a_percentage_is_not_covered(self):
+        found = self._extract("D7953\nComments\nThis procedure code could not be recognized.\n")
+        self.assertEqual(found["bone_graft_d7953"], "Not Covered")
+        self.assertEqual(self._extract("D7953 100%\n")["bone_graft_d7953"], "100%")
+        self.assertEqual(self._extract("D4341 75%\n")["bone_graft_d7953"], "-")
 
     def test_unrecognized_d1351_sealants_dash(self):
         found = self._extract("D1351\nComments\nThis procedure code could not be recognized.\n")
