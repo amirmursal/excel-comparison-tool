@@ -1,10 +1,16 @@
 # Builds the Windows installer of the desktop app. The web app does not use this.
-# Start it on GitHub: Actions > Desktop build > Run workflow. The installer is
+# Runs on every push to main, except pushes that only change docs or specs.
+# To start it by hand: Actions > Desktop build > Run workflow. The installer is
 # under "Artifacts" of the finished run.
 name: Desktop build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "specs/**"
 
 permissions:
   contents: read
