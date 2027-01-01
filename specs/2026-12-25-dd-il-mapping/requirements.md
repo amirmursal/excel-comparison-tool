@@ -15,7 +15,9 @@ Eligibility and Benefits On Demand" print, and gets filled BV and EV output PDFs
 
 ## Scope
 
-**In:** `imagen_mappings/dd_il.json`.
+**In:** `imagen_mappings/dd_il.json`. DD VA, DD CO, DD KS and TruAssure share
+it (`"extends": "dd_il"`); a field that differs goes in their own file. None of
+the four has been checked with a real PDF yet.
 **Out:** other Delta Dental insurers.
 
 ## Rules

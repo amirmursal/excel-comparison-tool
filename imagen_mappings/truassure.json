@@ -1,0 +1,7 @@
+{
+  "source": "truassure",
+  "label": "TruAssure",
+  "payer": "TruAssure",
+  "extends": "dd_il",
+  "description": "TruAssure PDFs have the DD IL layout. Put a field here only if it differs."
+}

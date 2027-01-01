@@ -4835,6 +4835,20 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
                 self.assertIn(imagen_row_form._mapped_field_number(name), imagen_row_form.IMAGEN_F_FIELD_KEYS, name)
                 self.assertIn(rule["type"], imagen_row_form._MAPPED_RULES, name)
 
+    def test_insurers_that_share_the_dd_il_mapping(self):
+        base = imagen_row_form.CARRIER_MAPPINGS["dd_il"]
+        page = self.client.get("/imagen-row").get_data(as_text=True)
+        for source, label in (("dd_va", "DD VA"), ("dd_co", "DD CO"), ("dd_ks", "DD KS"),
+                              ("truassure", "TruAssure")):
+            mapping = imagen_row_form.CARRIER_MAPPINGS[source]
+            self.assertEqual(mapping["fields"], base["fields"], source)
+            self.assertEqual(mapping["ocr"], base["ocr"], source)
+            self.assertIn((source, label), imagen_row_form.PDF_SOURCE_CHOICES)
+            self.assertEqual(imagen_row_form.PDF_SOURCE_PAYERS[source], label)
+            self.assertEqual(imagen_row_form.ev_required_field_keys(source),
+                             imagen_row_form.ev_required_field_keys("dd_il"))
+            self.assertIn(f'<option value="{source}">{label}</option>', page)
+
     def test_dd_toolkit_notes_frequency(self):
         freq = imagen_row_form._dd_toolkit_notes_frequency
         self.assertEqual(

@@ -1,0 +1,7 @@
+{
+  "source": "dd_co",
+  "label": "DD CO",
+  "payer": "DD CO",
+  "extends": "dd_il",
+  "description": "DD CO PDFs have the DD IL layout. Put a field here only if it differs."
+}
