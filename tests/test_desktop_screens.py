@@ -117,7 +117,7 @@ class ScreensTest(ScreensCase):
         self.assertTrue(os.path.exists(self.session.batch_file))
         got = self.post("/export")
         self.assertEqual((got["result"]["saved"], got["result"]["problems"]), (2, 0))
-        self.assertEqual(len(os.listdir(got["result"]["folder"])), 4)
+        self.assertEqual(len(os.listdir(got["result"]["folder"])), 6)
         self.assertFalse(os.path.exists(self.session.batch_file))
         self.assertIn("ready", self.post("/export", code=400)["error"])
         self.post("/open-export")
@@ -129,6 +129,26 @@ class ScreensTest(ScreensCase):
         for name in os.listdir(self.work):
             with open(os.path.join(self.work, name)) as handle:
                 self.assertNotIn("Doe", handle.read())
+
+    def test_several_names_in_verified_by(self):
+        self.assertIn("equally", self.client.get("/", **HERE).get_data(as_text=True))
+        names = [f"Doe, P{n}" for n in range(5)]
+        given = []
+
+        def read(rows, source, network, verified_by, date_verified, **kwargs):
+            for row in rows:
+                row.values = complete(row.patient, verified_by=verified_by(row))
+                batch.check_row(row, source)
+                given.append(row.values["verified_by"])
+
+        with mock.patch.object(batch, "read_batch", read):
+            self.start(names, verified_by="Ann,Bob ,")
+            self.process()
+        self.assertEqual(given, ["Ann", "Bob", "Ann", "Bob", "Ann"])
+        state = self.session.state()
+        self.assertTrue(state["shared"])
+        self.assertEqual([row["verified_by"] for row in state["rows"]], given)
+        self.assertEqual(self.session.settings["verified_by"], "Ann, Bob")
 
     def test_no_export_folder_chosen(self):
         self.start()

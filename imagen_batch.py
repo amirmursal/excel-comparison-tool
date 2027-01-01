@@ -25,6 +25,7 @@ from typing import Dict, List, Optional
 from urllib.parse import parse_qs, urlsplit
 
 import imagen_row_form as form
+from imagen_plan_build import plan_build_text
 
 DEFAULT_WORKERS = 4
 
@@ -66,8 +67,13 @@ class BatchRow:
         return self.link_values.get("patient_name", "")
 
     @property
+    def missing(self):
+        """Empty required fields; one that BV and EV both need counts once."""
+        return list(dict.fromkeys(self.missing_ev + self.missing_bv))
+
+    @property
     def incomplete(self):
-        return bool(self.missing_bv or self.missing_ev)
+        return bool(self.missing)
 
 
 # --- Carriers -------------------------------------------------------------
@@ -366,11 +372,40 @@ def default_workers():
     return max(1, min(DEFAULT_WORKERS, (os.cpu_count() or 2) - 1))
 
 
+def verifier_names(text):
+    """"Ann, Bob" -> ["Ann", "Bob"]; an empty or repeated name counts once."""
+    names = {}
+    for part in str(text or "").split(","):
+        name = " ".join(part.split())
+        if name:
+            names.setdefault(name.casefold(), name)
+    return list(names.values())
+
+
+def share_verifiers(text, rows):
+    """verifier(row) that shares the patients of rows equally between the names
+    in text: the name with the fewest patients so far is next. A patient who is
+    read again keeps the name."""
+    names = verifier_names(text)
+
+    def verifier(row):
+        kept = str(row.values.get("verified_by") or "").strip()
+        if kept or not names:
+            return kept
+        given = [str(other.values.get("verified_by") or "").strip().casefold() for other in rows]
+        return min(names, key=lambda name: given.count(name.casefold()))
+
+    return verifier
+
+
 def read_batch(
     rows, source, network="", verified_by="", date_verified="",
     workers=None, on_progress=None, cancelled=None,
 ):
     """Read the PDF of every Matched row. Failed rows can be read again.
+
+    verified_by is the name, several names with commas between them, or the
+    result of share_verifiers when rows is only a part of the batch.
 
     on_progress(row, done, total) runs after each PDF. cancelled() is asked
     after each PDF; the ones not started yet then stay Matched.
@@ -378,6 +413,8 @@ def read_batch(
     network = network_label(source, network)
     todo = [row for row in rows if row.pdf_path and row.status in (MATCHED, FAILED)]
     done = 0
+    if not callable(verified_by):
+        verified_by = share_verifiers(verified_by, rows)
 
     def finish(row, result):
         nonlocal done
@@ -424,6 +461,8 @@ def read_batch(
 
 
 def _apply_result(row, source, result, verified_by, date_verified):
+    if not callable(verified_by):
+        verified_by = share_verifiers(verified_by, [row])
     row.missing_bv, row.missing_ev, row.exported = [], [], []
     if result.get("error"):
         row.status, row.message = FAILED, result["error"]
@@ -431,7 +470,7 @@ def _apply_result(row, source, result, verified_by, date_verified):
         return
     row.plan_notes, row.warnings, row.message = result["plan_notes"], result["warnings"], ""
     values = dict(result["values"])
-    values["verified_by"] = str(verified_by or "").strip()
+    values["verified_by"] = verified_by(row)
     values["date_verified"] = form._format_mmddyyyy(
         date_verified or date.today().strftime("%m/%d/%Y")
     )
@@ -501,9 +540,9 @@ def export_folder(source, out_folder, today=None):
 
 
 def export_row(row, source, out_folder, today=None, incomplete=False):
-    """Save BV and EV of one Ready patient; with incomplete also of one who
-    Needs fields, with those left blank. An existing file is never replaced;
-    BV and EV get the same "(2)"."""
+    """Save BV, EV and the plan build text of one Ready patient; with incomplete
+    also of one who Needs fields, with those left blank. An existing file is
+    never replaced; the three files get the same "(2)"."""
     if row.status != READY and not (incomplete and row.status == NEEDS_FIELDS):
         raise BatchError("Only patients who are ready can be exported.")
     folder = export_folder(source, out_folder, today)
@@ -514,6 +553,11 @@ def export_row(row, source, out_folder, today=None, incomplete=False):
         )
         for variant in ("bv", "ev")
     ]
+    bv_name = form.output_pdf_download_name(row.values, "bv", source)
+    files.append((
+        os.path.join(folder, re.sub(r"(-BV)?\.pdf$", "", bv_name) + "-Plan Build.txt"),
+        plan_build_text(row.values).encode("utf-8"),
+    ))
     os.makedirs(folder, exist_ok=True)
     number = 1
     while any(os.path.exists(_numbered(path, number)) for path, _data in files):
@@ -526,7 +570,7 @@ def export_row(row, source, out_folder, today=None, incomplete=False):
                 written.append(path)
                 handle.write(data)
     except OSError:
-        for path in written:  # no half pair, no half file
+        for path in written:  # no half set, no half file
             os.remove(path)
         raise
     row.exported = written
@@ -557,7 +601,8 @@ def main(argv: Optional[List[str]] = None):
     parser.add_argument("--excel", required=True)
     parser.add_argument("--pdfs", required=True, help="folder with the PDFs")
     parser.add_argument("--out", help="export folder; without it nothing is saved")
-    parser.add_argument("--verified-by", default="")
+    parser.add_argument("--verified-by", default="", help="one name, or several with commas "
+                        "between them to share the patients equally")
     parser.add_argument("--date-verified", default="", help="MM/DD/YYYY, today if left out")
     parser.add_argument("--network", default="", help="In or Out. Required for Guardian and Principal; for the others it is "
                         "used when the PDF does not print it")

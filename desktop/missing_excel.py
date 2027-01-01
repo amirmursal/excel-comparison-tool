@@ -12,6 +12,7 @@ from imagen_batch import BatchError
 
 REMARK = "Remark"
 MISSING = "IBV"
+COUNT = "Missing field count"
 LOCATIONS = ("PDF Location", "PDF Location EV")  # BV has all fields, so it is first
 
 
@@ -64,7 +65,7 @@ def in_dropbox(path):
 
 
 def _columns(sheet, header_row):
-    """{title: column} of Remark and PDF Location, added at the end when the
+    """{title: column} of Remark, Missing field count and PDF Location, added at the end when the
     sheet does not have them."""
     titles = {}
     last = 0
@@ -74,7 +75,7 @@ def _columns(sheet, header_row):
             titles.setdefault(text.lower(), cell.column)
             last = cell.column
     columns = {}
-    for title in (REMARK,) + LOCATIONS:
+    for title in (REMARK, COUNT) + LOCATIONS:
         column = titles.get(title.lower())
         if column is None:
             like = sheet.cell(header_row, last)
@@ -83,7 +84,7 @@ def _columns(sheet, header_row):
             if like.has_style:
                 cell._style = copy.copy(like._style)
             letter = cell.column_letter
-            sheet.column_dimensions[letter].width = 12 if title == REMARK else 48
+            sheet.column_dimensions[letter].width = 48 if title in LOCATIONS else 20
         columns[title] = column
     return columns
 
@@ -126,6 +127,7 @@ def write_missing_excel(rows, excel, folder):
                 continue
             if row.incomplete:
                 sheet.cell(number, columns[REMARK], MISSING)
+            sheet.cell(number, columns[COUNT], len(row.missing))
             for title, path in zip(LOCATIONS, row.exported):
                 if os.path.isfile(path):
                     cell = sheet.cell(number, columns[title], os.path.basename(path))

@@ -95,6 +95,7 @@ function draw() {
     if (r.message) more.append(make('div', r.message + (r.status === 'Link problem' ? ' (' + r.where + ')' : '')));
     if (r.missing.length) more.append(make('div', how(r.missing.length, 'field', 'fields') + ' empty: ' + r.missing.slice(0, 3).join(', ') + (r.missing.length > 3 ? '...' : '')));
     r.warnings.forEach(function (text) { more.append(make('div', text, 'Needs')); });
+    if (state.shared && r.verified_by) more.append(make('small', 'Verified by ' + r.verified_by));
     if (r.pdf) more.append(make('small', r.pdf));
     todo.append(actions(r)); tr.append(who, status, more, todo); return tr;
   }));

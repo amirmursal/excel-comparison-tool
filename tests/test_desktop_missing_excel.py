@@ -26,7 +26,8 @@ def read_some(rows, source, **kwargs):
             row.status, row.message = batch.FAILED, "This PDF could not be read."
             continue
         row.values = screens.complete(
-            row.patient, group_name="" if "Roe" in row.patient else "Acme"
+            row.patient, group_name="" if "Roe" in row.patient else "Acme",
+            exam="" if "Roe" in row.patient else "x",  # only BV needs it
         )
         batch.check_row(row, source)
 
@@ -77,6 +78,13 @@ class MissingExcelTest(screens.ScreensCase):
             {name: cells["Remark"].value for name, cells in agent.items()},
             {"Doe, Jane": None, "Roe, Ann": "IBV", "Poe, Al": None, "Lee, Kim": None},
         )
+        self.assertEqual(
+            [cells["Missing field count"].value for cells in agent.values()], [0, 2, None, None]
+        )
+        self.assertEqual(
+            list(agent["Roe, Ann"])[-4:],
+            ["Remark", "Missing field count", "PDF Location", "PDF Location EV"],
+        )
         roe = agent["Roe, Ann"]
         self.assertEqual(roe["Link"].value, link("Roe, Ann"))
         self.assertTrue(roe["PDF Location"].value.endswith("-BV.pdf"))
@@ -85,6 +93,11 @@ class MissingExcelTest(screens.ScreensCase):
         self.assertTrue(url.startswith("https://www.dropbox.com/home/out/"), url)
         self.assertIn("?preview=Roe%2C%20Ann-MetLife-678-BV.pdf", url)
         self.assertIsNone(agent["Poe, Al"]["PDF Location"].value)
+        texts = [n for n in os.listdir(os.path.dirname(result["file"])) if n.endswith(".txt")]
+        self.assertEqual(
+            sorted(texts),
+            ["Doe, Jane-MetLife-678-Plan Build.txt", "Roe, Ann-MetLife-678-Plan Build.txt"],
+        )
         # The same patient in a second sheet; a sheet without links stays as it is.
         self.assertEqual(self.cells(result["file"], "All")["Roe, Ann"]["Remark"].value, "IBV")
         self.assertEqual(load_workbook(result["file"])["Notes"].max_column, 1)
@@ -104,13 +117,14 @@ class MissingExcelTest(screens.ScreensCase):
         self.assertTrue(os.path.exists(self.session.batch_file))
         roe = self.session.rows[1]
         answer = self.client.post(
-            f"/rows/{roe.row_id}/save", data={**roe.values, "group_name": "Acme"}, **screens.HERE
+            f"/rows/{roe.row_id}/save", data={**roe.values, "group_name": "Acme", "exam": "x"}, **screens.HERE
         )
         self.assertEqual(answer.get_json()["status"], "Ready")
         second = self.post("/export-missing")["result"]
         self.assertEqual((second["missing"], second["file"] != first), (0, True))
         cells = self.cells(second["file"])["Roe, Ann"]
         self.assertIsNone(cells["Remark"].value)
+        self.assertEqual(cells["Missing field count"].value, 0)
         self.assertTrue(cells["PDF Location"].value.endswith("-BV (2).pdf"))
         self.assertEqual(self.cells(first)["Roe, Ann"]["Remark"].value, "IBV")
 

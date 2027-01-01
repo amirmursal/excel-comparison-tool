@@ -121,7 +121,7 @@ def check_screens():
         )
         step(client.post("/rows/1/save", data=values, **base))
         result = step(client.post("/export", **base)).get_json()["result"]
-        if result["saved"] != 1 or len(os.listdir(result["folder"])) != 2:
+        if result["saved"] != 1 or len(os.listdir(result["folder"])) != 3:
             raise RuntimeError("the export is not complete")
         result = step(client.post("/export-missing", **base)).get_json()["result"]
         if not os.path.isfile(result["file"]):

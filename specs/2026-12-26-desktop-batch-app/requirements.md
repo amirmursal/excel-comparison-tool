@@ -38,6 +38,7 @@ computer, so the server does no work.
 | R9 | One failed PDF does not stop the batch. It can be tried again. |
 | R10 | Required fields are the same as today. BV and EV are checked separately, and a patient is Ready when both are complete. |
 | R11 | Details a carrier needs are asked at the start. Guardian and Principal must have Provider Network Status (In or Out) before reading. For the others it is optional and fills the field only when the PDF does not print it. It applies to all rows and can be changed for one patient; for Guardian and Principal that reads the PDF again. |
+| R13 | Verified By can hold several names with commas between them. The patients who are read are shared equally: the name with the fewest is next. A patient who is read again keeps the name, and it can be changed in the patient's form. A single name must not contain a comma. |
 | R12 | If the PDF prints a different patient name than the row, show a warning. Where the name cannot be read, say so instead of showing a match. |
 
 ## Export
@@ -46,6 +47,7 @@ computer, so the server does no work.
 <chosen folder>\2026-12-26 - MetLife\
     Doe, Jane-MetLife-70001-BV.pdf
     Doe, Jane-MetLife-70001-EV.pdf
+    Doe, Jane-MetLife-70001-Plan Build.txt
 ```
 
 - The folder is picked once and remembered.
@@ -53,6 +55,14 @@ computer, so the server does no work.
   company name.
 - Nothing is overwritten: a second export adds "(2)".
 - The original Excel and PDFs are never changed.
+
+### Plan build text file (added 2027-01-01)
+
+Every exported patient also gets a text file with one `Key: value` line for each
+of the 20 plan build details (`imagen_plan_build.py`). The values are those of
+the form. An empty detail keeps its line with nothing after the colon. Five
+details are not on the form and are always empty: Prophy Child Age Limit, D4346
+combined with D1110, Payment Frequency, Date Plan Updated and Updated By.
 
 ### Missing data Excel (added 2027-01-01)
 
@@ -63,8 +73,10 @@ with empty required fields, and a copy of the allocation Excel beside them:
 - All rows stay. An existing Remark column is used, else one is added.
 - Remark is `IBV` when a required BV or EV field is empty in the exported PDF.
   Other remarks are kept.
+- Missing field count is the number of those fields; one that BV and EV both
+  need counts once. It is 0 for a complete patient.
 - PDF Location links to the BV PDF and PDF Location EV to the EV PDF.
-- A patient without an exported PDF gets no remark and no link.
+- A patient without an exported PDF gets no remark, count or link.
 - When the export folder is inside the user's synced Dropbox folder, the links
   are dropbox.com links. They share nothing: only people who already have the
   folder can open them. Otherwise they work only on this computer.

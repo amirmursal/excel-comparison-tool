@@ -29,7 +29,8 @@ small { display:block; margin-top:4px; }
   <div><label for="excel">Allocation Excel</label><div class="path"><input id="excel" readonly placeholder="Nothing chosen"><button type="button" class="plain" data-pick="excel">Choose file</button></div></div>
   <div><label for="pdfs">Folder with the PDFs</label><div class="path"><input id="pdfs" readonly placeholder="Nothing chosen"><button type="button" class="plain" data-pick="pdfs">Choose folder</button></div>
     <small class="soft">Each PDF name starts with the patient name, as in the Excel: Doe, Jane.pdf</small></div>
-  <div class="two"><div><label for="verified_by">Verified By</label><input id="verified_by" value="{{ verified_by }}" autocomplete="off"></div>
+  <div class="two"><div><label for="verified_by">Verified By</label><input id="verified_by" value="{{ verified_by }}" autocomplete="off">
+    <small class="soft">Several names: put a comma between them. The patients are shared equally.</small></div>
   <div><label for="date_verified">Date Verified</label><input id="date_verified" type="date" value="{{ today }}"></div></div>
   <button id="go">Next</button>
 </form>

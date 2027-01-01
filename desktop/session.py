@@ -117,10 +117,13 @@ class Session:
         if self.busy():
             raise BatchError("Wait until the PDFs are read, or press Stop.")
 
+    def _verifier(self):
+        return engine.share_verifiers(self.verified_by, self.rows)
+
     def start(self, source, network, verified_by, date_verified, excel, pdfs):
         self._not_busy()
         network = engine.network_label(source, network)
-        verified_by = str(verified_by or "").strip()
+        verified_by = ", ".join(engine.verifier_names(verified_by))
         if not verified_by:
             raise BatchError("Fill in Verified By.")
         date_verified = engine.form._format_mmddyyyy(date_verified)
@@ -180,7 +183,7 @@ class Session:
 
     def fill_by_hand(self, row_id):
         self._not_busy()
-        engine.fill_by_hand(self.row(row_id), self.source, self.verified_by, self.date_verified)
+        engine.fill_by_hand(self.row(row_id), self.source, self._verifier(), self.date_verified)
         self._save()
 
     def process(self):
@@ -198,7 +201,7 @@ class Session:
         def work():
             try:
                 engine.read_batch(
-                    todo, self.source, self.network, self.verified_by, self.date_verified,
+                    todo, self.source, self.network, self._verifier(), self.date_verified,
                     on_progress=progress, cancelled=lambda: self.stopping,
                 )
             except Exception as error:
@@ -225,7 +228,7 @@ class Session:
                 return True
             self._not_busy()
             row.status = engine.MATCHED
-            engine.read_batch([row], self.source, new, self.verified_by, self.date_verified)
+            engine.read_batch([row], self.source, new, self._verifier(), self.date_verified)
         else:
             engine.save_values(row, self.source, values)
         self._save()
@@ -291,12 +294,12 @@ class Session:
             "total": self.total,
             "problem": self.problem,
             "unused": self.unused,
+            "shared": len(engine.verifier_names(self.verified_by)) > 1,
             "rows": [self._row_state(row) for row in self.rows],
         }
 
     @staticmethod
     def _row_state(row):
-        missing = list(dict.fromkeys(row.missing_ev + row.missing_bv))
         return {
             "id": row.row_id,
             "patient": row.patient or "(no name)",
@@ -310,6 +313,7 @@ class Session:
                 else "Exported, IBV" if row.incomplete else "Exported"
             ),
             "message": row.message,
-            "missing": missing,
+            "missing": row.missing,
             "warnings": row.warnings,
+            "verified_by": row.values.get("verified_by") or "",
         }

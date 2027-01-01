@@ -328,13 +328,36 @@ class ReviewAndExportTest(BatchTestCase):
 
     def test_exported_once_until_it_changes(self):
         row = self.ready_row()
-        for expected in (2, 2):
+        for expected in (3, 3):
             self.assertEqual(batch.export_batch([row], "metlife", self.folder, DAY), [])
             self.assertEqual(len(os.listdir(os.path.dirname(row.exported[0]))), expected)
         batch.save_values(row, "metlife", dict(row.values))
         self.assertTrue(row.exported)
         batch.save_values(row, "metlife", {**row.values, "basic": "80%"})
         self.assertEqual((row.status, row.exported), (batch.READY, []))
+
+    def test_verified_by_is_shared_equally(self):
+        self.assertEqual(batch.verifier_names(" Ann ,, bob  lee,ANN, "), ["Ann", "bob lee"])
+        self.assertEqual(batch.verifier_names(" , "), [])
+        rows = [batch.BatchRow(n, "", {"patient_name": f"P {n}"}) for n in range(8)]
+        good = {"values": {}, "typed_network": False, "plan_notes": [], "warnings": []}
+
+        def read(row, result=good):
+            # A new verifier each time, as after closing and opening the app.
+            verifier = batch.share_verifiers("Ann, Bob, Cy", rows)
+            batch._apply_result(row, "metlife", result, verifier, "01/02/2026")
+            return row.values.get("verified_by")
+
+        def counts():
+            names = [row.values.get("verified_by") for row in rows]
+            return [names.count(name) for name in ("Ann", "Bob", "Cy")]
+
+        self.assertEqual([read(row) for row in rows[:4]], ["Ann", "Bob", "Cy", "Ann"])
+        self.assertEqual(read(rows[1]), "Bob")  # read again
+        read(rows[4], {"error": "bad PDF"})  # takes no turn
+        for row in rows[4:]:
+            read(row)
+        self.assertEqual(counts(), [3, 3, 2])
 
     def test_fill_by_hand(self):
         row = self.rows_for("Doe, Jane")[0]
@@ -354,6 +377,7 @@ class ReviewAndExportTest(BatchTestCase):
         self.assertEqual(first, [
             os.path.join(base, "Doe, Jane-MetLife-678-BV.pdf"),
             os.path.join(base, "Doe, Jane-MetLife-678-EV.pdf"),
+            os.path.join(base, "Doe, Jane-MetLife-678-Plan Build.txt"),
         ])
         with open(first[0], "rb") as handle:
             before = handle.read()
@@ -362,7 +386,8 @@ class ReviewAndExportTest(BatchTestCase):
         second = batch.export_row(row, "metlife", self.folder, DAY)
         self.assertEqual(
             [os.path.basename(path) for path in second],
-            ["Doe, Jane-MetLife-678-BV (2).pdf", "Doe, Jane-MetLife-678-EV (2).pdf"],
+            ["Doe, Jane-MetLife-678-BV (2).pdf", "Doe, Jane-MetLife-678-EV (2).pdf",
+             "Doe, Jane-MetLife-678-Plan Build (2).txt"],
         )
         with open(first[0], "rb") as handle:
             self.assertEqual(handle.read(), before)
@@ -380,7 +405,7 @@ class ReviewAndExportTest(BatchTestCase):
             problems = batch.export_batch(rows, "metlife", self.folder, DAY)
         self.assertEqual([row for row, _text in problems], [rows[0]])
         self.assertNotIn("Doe", problems[0][1])
-        self.assertEqual([len(row.exported) for row in rows], [0, 0, 2])
+        self.assertEqual([len(row.exported) for row in rows], [0, 0, 3])
         with self.assertRaises(batch.BatchError):
             batch.export_row(rows[1], "metlife", self.folder)
 

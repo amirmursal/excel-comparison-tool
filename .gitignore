@@ -1,6 +1,9 @@
 __pycache__/
-venv/
+.venv/
+.venv-desktop/
 .DS_Store
 *.log
 *.xlsx
 *.xls
+.env
+.env.*
