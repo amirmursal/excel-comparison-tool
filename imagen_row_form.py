@@ -6325,7 +6325,10 @@ def _dd_ins_waiting_periods_answer(text):
     """
     lines = [line.strip() for line in str(text or "").splitlines()]
     for index, line in enumerate(lines):
-        if not re.fullmatch(r"waiting\s+periods?\s*:?", line, re.IGNORECASE):
+        # OCR can add a short word to the heading, from a marker or icon beside it.
+        if not re.fullmatch(
+            r"waiting\s+periods?\s*:?(?:\s+[a-z0-9]{1,4})?", line, re.IGNORECASE
+        ):
             continue
         section = []
         for value in lines[index + 1:index + 8]:

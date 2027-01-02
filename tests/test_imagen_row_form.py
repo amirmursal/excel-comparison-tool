@@ -5627,6 +5627,10 @@ class ImagenRowFormRoutesTest(unittest.TestCase):
             answer("Waiting periods\nMajor services: 12 months\nBenefit package history\n"),
             "No",
         )
+        # OCR reads a marker beside the heading as a short word.
+        self.assertEqual(
+            answer("Waiting periods ree\nNo waiting periods exist for the treatments.\n"), "Yes"
+        )
         # "waiting periods" inside a sentence is not the section heading.
         self.assertEqual(answer("Some plans have waiting periods for ortho."), "")
 
