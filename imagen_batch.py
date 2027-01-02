@@ -554,9 +554,8 @@ def export_row(row, source, out_folder, today=None, incomplete=False):
         )
         for variant in ("bv", "ev")
     ]
-    bv_name = form.output_pdf_download_name(row.values, "bv", source)
     files.append((
-        os.path.join(folder, re.sub(r"(-BV)?\.pdf$", "", bv_name) + "-Plan Build.txt"),
+        os.path.join(folder, form.plan_build_download_name(row.values, source)),
         plan_build_text(row.values).encode("utf-8"),
     ))
     os.makedirs(folder, exist_ok=True)

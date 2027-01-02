@@ -204,6 +204,24 @@ class WebFormTest(unittest.TestCase):
             self.assertEqual(answer.status_code, 200, answer.data[:200])
             self.assertIn(f"Doe, Jane-DD INS-678-{name}.pdf", answer.headers["Content-Disposition"])
 
+    def test_plan_build_file_on_both_forms(self):
+        for page, source in (("nh-dental", NH_DD_INS), ("imagen-row", "dd_ins")):
+            html = self.client.get(f"/{page}").get_data(as_text=True)
+            self.assertIn('id="plan-build-btn"', html)
+            self.assertIn(f"'/{page}/plan-build'", html)
+            data = {"patient_name": "Doe, Jane", "pms_payer": "DD INS", "pms_patient_id": "678",
+                    "payer_id": "00123", "pdf_source": source}
+            answer = self.client.post(f"/{page}/plan-build", data=data)
+            self.assertEqual(answer.status_code, 200, answer.data[:200])
+            self.assertIn(
+                "Doe, Jane-DD INS-678-Plan Build.txt", answer.headers["Content-Disposition"]
+            )
+            lines = answer.get_data(as_text=True).splitlines()
+            self.assertEqual(len(lines), 20)
+            self.assertIn("Payer ID#: 00123", lines)
+            self.assertIn("Waiting Period Applies:", lines)  # missing stays blank
+            self.assertEqual(self.client.post(f"/{page}/plan-build", data={}).status_code, 400)
+
 
 class DesktopTest(BatchTestCase):
     def test_nh_app_has_its_name_and_only_its_carriers(self):

@@ -13,6 +13,7 @@ from werkzeug.utils import secure_filename
 import re
 from numbers import Integral, Real
 import imagen_row_form
+from imagen_plan_build import plan_build_text
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # 16MB max file size
@@ -7389,7 +7390,7 @@ def imagen_row_extract_pdf(page):
     )
 
 
-def _imagen_row_pdf_response(page, as_attachment, variant="bv"):
+def _imagen_row_posted_values(page):
     values = imagen_row_form.apply_plan_notes_from_form(
         imagen_row_form.values_from_form(request.form),
         request.form,
@@ -7398,6 +7399,11 @@ def _imagen_row_pdf_response(page, as_attachment, variant="bv"):
         request.form, imagen_row_form.FORM_PAGES[page]
     )
     imagen_row_form.normalize_network_status(values, source)
+    return values, source
+
+
+def _imagen_row_pdf_response(page, as_attachment, variant="bv"):
+    values, source = _imagen_row_posted_values(page)
     missing = (
         imagen_row_form.missing_ev_fields(values, source)
         if variant == "ev"
@@ -7437,6 +7443,19 @@ def imagen_row_process(page):
 @app.route('/<any("imagen-row", "nh-dental"):page>/process-ev', methods=["POST"])
 def imagen_row_process_ev(page):
     return _imagen_row_pdf_response(page, as_attachment=True, variant="ev")
+
+
+@app.route('/<any("imagen-row", "nh-dental"):page>/plan-build', methods=["POST"])
+def imagen_row_plan_build(page):
+    values, source = _imagen_row_posted_values(page)
+    if not values.get("patient_name"):
+        return jsonify({"error": "Fill Patient Name first."}), 400
+    return send_file(
+        io.BytesIO(plan_build_text(values).encode("utf-8")),
+        mimetype="text/plain",
+        as_attachment=True,
+        download_name=imagen_row_form.plan_build_download_name(values, source),
+    )
 
 
 @app.route("/comparison")

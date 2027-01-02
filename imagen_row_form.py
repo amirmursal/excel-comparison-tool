@@ -612,6 +612,12 @@ def output_pdf_download_name(values, variant="bv", source=""):
     return "imagen-row-ev.pdf" if ev else "imagen-row.pdf"
 
 
+def plan_build_download_name(values, source=""):
+    """Named like the PDFs, with "Plan Build" in place of BV/EV."""
+    name = output_pdf_download_name(values, "bv", source)
+    return re.sub(r"(-BV)?\.pdf$", "", name) + "-Plan Build.txt"
+
+
 def values_from_query(args):
     values = {}
     for key in ALL_FORM_FIELD_KEYS:
@@ -12390,6 +12396,7 @@ PAGE_TEMPLATE = """
                         <button type="button" class="secondary" id="preview-btn">Preview</button>
                         <button type="submit" id="process-btn" disabled>Process BV form</button>
                         <button type="button" id="process-ev-btn" disabled>Process EV Form</button>
+                        <button type="button" id="plan-build-btn" disabled>Download Plan Build</button>
                     </div>
                 </div>
             </form>
@@ -12554,6 +12561,10 @@ PAGE_TEMPLATE = """
             const evButton = document.getElementById('process-ev-btn');
             if (bvButton) bvButton.disabled = loading || !textFieldsAreFilled('bv');
             if (evButton) evButton.disabled = loading || !textFieldsAreFilled('ev');
+            // Missing details stay blank in the text file; only the patient is needed.
+            const planButton = document.getElementById('plan-build-btn');
+            const patient = document.getElementById('patient_name');
+            if (planButton) planButton.disabled = loading || !patient || !patient.value.trim();
             if (fieldValidationOn) showFieldValidation(validationScope);
         }
 
@@ -13115,6 +13126,33 @@ PAGE_TEMPLATE = """
             );
         }
 
+        async function downloadFile(url, kind) {
+            showStatus('Creating ' + kind + '…', 'info');
+            const blob = await requestPdf(url);
+            const objectUrl = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = objectUrl;
+            link.download = blob.fileName;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            URL.revokeObjectURL(objectUrl);
+            showStatus(kind + ' downloaded.', 'success');
+        }
+
+        async function downloadPlanBuild() {
+            setPreviewLoading(true, 'Creating plan build file…');
+            try {
+                const filled = await fillFromUploadedPdf();
+                if (!filled.ok) return;
+                await downloadFile('{{ page.path }}/plan-build', 'Plan build file');
+            } catch (err) {
+                showStatus(err.message || 'Download failed.', 'error');
+            } finally {
+                setPreviewLoading(false);
+            }
+        }
+
         async function processForm(url, loadingMessage, scope) {
             validationScope = scope || 'bv';
             if (!textFieldsAreFilled(validationScope)) {
@@ -13129,17 +13167,7 @@ PAGE_TEMPLATE = """
                     rejectIncomplete(validationScope);
                     return;
                 }
-                showStatus('Creating PDF…', 'info');
-                const blob = await requestPdf(url);
-                const objectUrl = URL.createObjectURL(blob);
-                const link = document.createElement('a');
-                link.href = objectUrl;
-                link.download = blob.fileName;
-                document.body.appendChild(link);
-                link.click();
-                link.remove();
-                URL.revokeObjectURL(objectUrl);
-                showStatus('PDF downloaded.', 'success');
+                await downloadFile(url, 'PDF');
             } catch (err) {
                 showStatus(err.message || 'Process failed.', 'error');
             } finally {
@@ -13154,6 +13182,7 @@ PAGE_TEMPLATE = """
         document.getElementById('process-ev-btn').addEventListener('click', function () {
             processForm('{{ page.path }}/process-ev', 'Processing EV form…', 'ev');
         });
+        document.getElementById('plan-build-btn').addEventListener('click', downloadPlanBuild);
 
         // Date Verified defaults to today in the user's own time zone (the
         // server may run in UTC). It stays editable and is not a manual entry
